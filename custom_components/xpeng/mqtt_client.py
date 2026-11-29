@@ -336,6 +336,28 @@ class XPengMQTTClient:
         """Unix timestamp of the most recent incoming MQTT message (any topic)."""
         return self._last_msg_ts
 
+    def seed_meaningful_state_clock(self, epoch: float | None) -> None:
+        """Start the "data arrived" clock from a restored state's timestamp.
+
+        Both clocks are seeded to *now* when the client is built, which is right
+        for "nothing has happened yet" and wrong for "we have just restored a
+        state from disk". Issue #36 (2026-11-29): a freshly onboarded G6 restored
+        a ten-day-old cache, so ``seconds_since_data`` counted from the entry's
+        setup (480 s, looking almost healthy) while the data was from 18 November,
+        and the watchdog's 30-minute patience began again from zero - a brand-new
+        entry that had never been contacted waited half an hour before its first
+        wake. Seeding from the cache makes the diagnostic tell the truth and lets
+        the watchdog recover immediately.
+
+        Only ever moves the clock *backwards*, and only the meaningful one: the
+        socket clock drives reconnects, and a restored state says nothing about
+        whether the socket has been quiet.
+        """
+        if epoch is None:
+            return
+        if epoch < self._last_meaningful_state_ts:
+            self._last_meaningful_state_ts = epoch
+
     @property
     def last_state_msg_ts(self) -> float:
         """Unix timestamp of the last message on the primary vehicle-state topic.

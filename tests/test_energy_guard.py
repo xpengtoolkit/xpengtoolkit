@@ -256,6 +256,8 @@ def _coordinator_with(held, *, parked_energy=None):
     coord._charging_hint_until = 0.0
     coord.gps_fix = coordinator.FixTracker()
     coord.last_motion_at = 0.0
+    coord.last_odometer_advance_at = 0.0
+    coord.last_widget_behind_at = 0.0
     coord._persist_state = lambda: None
     coord._update_parked_consumption = lambda data: None
     return coord

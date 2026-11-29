@@ -24,6 +24,7 @@ from .watchdog_policy import (
     ESCALATE_AFTER_SECONDS,
     ESCALATE_BACKOFF_SECONDS,
     should_escalate,
+    should_escalate_cloud_stall,
     should_escalate_moving,
 )
 
@@ -843,6 +844,25 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         cert_dir=cert_dir,
         expires_at=initial_expires_at,
     )
+    # Issue #36 (2026-11-29): a cache restored from disk that is already very
+    # old is not "we have just started, give it a minute" - it is the reason the
+    # first watchdog tick must be allowed to wake the car. Its own timestamp is
+    # the honest age, so it seeds the "data arrived" clock; a fresh cache (an
+    # options reload minutes after real data) is left alone, and the 12 h
+    # escalation backoff still bounds what this can spend.
+    if coordinator.state_is_restored and coordinator.last_data_timestamp is not None:
+        restored_age = (
+            datetime.now(timezone.utc) - coordinator.last_data_timestamp
+        ).total_seconds()
+        if restored_age > ESCALATE_BACKOFF_SECONDS:
+            mqtt_client.seed_meaningful_state_clock(
+                coordinator.last_data_timestamp.timestamp()
+            )
+            _LOGGER.info(
+                "Restored state is %.1fh old — seeding the data clock from it, so "
+                "the watchdog can ask for a fresh one instead of waiting",
+                restored_age / 3600,
+            )
 
     # Mint on demand: the app's model. A credential is minted immediately before
     # a connect when the one in hand has lapsed (``hasAccount()``'s uid +
@@ -1294,7 +1314,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def _send_periodic_query(_now: Any) -> None:
         now = time.time()
-        active = coordinator.is_charging or coordinator.vehicle_parked is False
+        active = poll_status.is_active(
+            coordinator.vehicle_parked,
+            coordinator.is_charging,
+            coordinator.motion_evidence_recent(),
+        )
         # An external charging hint raises the cadence but NOT the kind of query:
         # `active` alone decides whether we may force-upload, because that is the
         # only thing here that can wake a car, and the hint is someone else's word
@@ -1761,7 +1785,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 time.time(),
                 motion_evidence_at,
             )
-            escalation_allowed = pending_escalation or motion_escalation
+            # Issue #34: the fallback's widget came back *behind* what we hold,
+            # so the cloud snapshot is the stale one and no merge can repair it.
+            # One bounded wake is the only thing that refills the state.
+            cloud_stall_escalation = should_escalate_cloud_stall(
+                stale,
+                watchdog_state["last_escalation"],
+                time.time(),
+                coordinator.last_widget_behind_at,
+            )
+            escalation_allowed = (
+                pending_escalation or motion_escalation or cloud_stall_escalation
+            )
             escalated_now = poll_status.is_escalated(
                 stale,
                 watchdog_state["last_escalation"],
@@ -1955,6 +1990,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                         stale / 60,
                         (now_ts - motion_evidence_at) / 60,
                         ESCALATE_BACKOFF_SECONDS / 3600,
+                    )
+                elif cloud_stall_escalation:
+                    # Issue #34: the fallback was polled and its widget came
+                    # back behind what we hold. The cloud snapshot is the stale
+                    # one, so no merge can repair anything; one wake is the only
+                    # way to refill the state, bounded by its own 30 min cadence.
+                    _LOGGER.warning(
+                        "Watchdog: %.0fmin without fresh vehicle data and the "
+                        "REST fallback's widget is behind the state we hold "
+                        "(%.0fmin ago) — sending ONE force-upload (may wake the "
+                        "car; the cloud's own snapshot is the stale one)",
+                        stale / 60,
+                        (now_ts - coordinator.last_widget_behind_at) / 60,
                     )
                 else:
                     _LOGGER.warning(

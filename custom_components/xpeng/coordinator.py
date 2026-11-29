@@ -26,6 +26,7 @@ from .const import DOMAIN
 from .door_guard import widget_door_overlay
 from .drive_evidence import (
     FixTracker,
+    odometer_advanced,
     rest_motion_evidence,
     view as drive_view,
     with_previous_fix,
@@ -68,6 +69,16 @@ _MAX_PARKED_DRAIN_STEP_PCT = 12.0
 #: fast widget poll in ``__init__.py`` (6c-bis) that only spends a request while
 #: the stream is the thing that is missing.
 WIDGET_MERGE_STALE_SECONDS = 300
+
+#: How long an odometer advance keeps counting as "the car is moving".
+#: Issue #35 (2026-11-25): the parked verdict reads ``instant.drive``, and that
+#: block can stop being updated while the car is driven - the frames carry only
+#: charge and odometer. The odometer climbing is the evidence the verdict misses,
+#: and this window is how long it is allowed to override "parked". Fifteen
+#: minutes: long enough to bridge the 5-minute telemetry that report showed,
+#: short enough that a car parked afterwards goes back to the sleeping-car
+#: cadence quickly instead of being force-uploaded all evening.
+MOTION_EVIDENCE_SECONDS = 900
 
 # `instant.*` sections the REST widget fallback must NEVER merge. The fallback
 # exists only to keep *energy* fields fresh while MQTT's push-fanout is stuck
@@ -200,6 +211,16 @@ class XPengDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         #: force-upload cannot turn into a wake - see
         #: watchdog_policy.should_escalate_moving and drive_evidence.py.
         self.last_motion_at: float = 0.0
+        #: When an accepted frame carried an odometer ahead of the one held
+        #: (issue #35). Separate from ``last_motion_at`` because it survives a
+        #: frame that *says* P: a stale ``instant.drive`` block must not be able
+        #: to reset the only evidence that the car is actually moving.
+        self.last_odometer_advance_at: float = 0.0
+        #: When the REST fallback last found its widget *behind* what we hold
+        #: (issue #34, 2026-11-27). Nothing in the fallback can recover from
+        #: that - the cloud's own snapshot is older than ours - so it is
+        #: evidence for the watchdog's bounded cloud-stall escalation instead.
+        self.last_widget_behind_at: float = 0.0
         #: The last position that was actually a GPS fix, and how old it is.
         #: ``interval.drive.coordValid`` says whether a frame's coordinates are a
         #: current fix or the car's last known position; see drive_evidence.py.
@@ -506,6 +527,12 @@ class XPengDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # before the entities are notified, so a transition is logged with the
         # evidence that caused it (issue #3 diagnostics).
         self.note_drive_evidence(data)
+        if odometer_advanced(previous, data):
+            # Issue #35: the odometer moved, so the car is moving - whatever the
+            # drive block, which may be hours old, still claims. Set after
+            # note_drive_evidence so a "P" in that stale block cannot clear it.
+            self.last_odometer_advance_at = time.time()
+            self.last_motion_at = self.last_odometer_advance_at
         if has_fresh_energy_data and energy_moved(data, previous):
             # A repeated full snapshot is the fan-out replaying itself, not the
             # car reporting: do not let it hold the fallback gate shut (#34).
@@ -1003,6 +1030,12 @@ class XPengDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             )
             return
         if is_replay(widget_odometer, self.max_odometer):
+            # Issue #34 (2026-11-27): the reporter's widget repeatedly returned
+            # 14 488 km against 15 158 km held, 218 times, with the car charging
+            # and the cloud app current. The fallback cannot repair that - the
+            # cloud snapshot is the older one - so record it as evidence for the
+            # watchdog's bounded cloud-stall escalation instead of only warning.
+            self.last_widget_behind_at = time.time()
             _LOGGER.warning(
                 "Not merging the REST widget: its odometer %s km is behind the "
                 "%s km already held — it is replaying an older snapshot",
@@ -1131,6 +1164,8 @@ class XPengDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # is as fresh as this poll - that is what keeps a second overlay from
         # running against data it just wrote (and what the entities' age
         # attribute reports).
+        # The widget is usable again; the cloud-stall evidence is spent.
+        self.last_widget_behind_at = 0.0
         if door_overlay:
             self.door_data_timestamp = now
         # Teach the MQTT client's partial-merge baseline what the merge just
@@ -1516,6 +1551,17 @@ class XPengDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         poll_status.is_active - so this is deliberately conservative.
         """
         return drive_view(self._last_full_data)["parked"]
+
+    def motion_evidence_recent(self, seconds: float = MOTION_EVIDENCE_SECONDS) -> bool:
+        """Whether anything showed the car moving within the last *seconds*.
+
+        The cadence reads this so a drive that the payloads did not describe
+        still counts as driving (issue #35). Deliberately a *recent* window and
+        not a latch: a car parked after the drive must fall back to the
+        sleeping-car cadence, or every parked evening would be force-uploaded.
+        """
+        newest = max(self.last_motion_at, self.last_odometer_advance_at)
+        return bool(newest) and (time.time() - newest) < seconds
 
     @property
     def parking_view(self) -> dict[str, Any]:

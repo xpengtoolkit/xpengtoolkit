@@ -45,14 +45,23 @@ ESCALATED = "Escalated"
 RECONNECTING = "Reconnecting"
 
 
-def is_active(parked: bool | None, is_charging: bool) -> bool:
+def is_active(
+    parked: bool | None, is_charging: bool, motion_evidence: bool = False
+) -> bool:
     """Whether the car is awake and being driven or charged.
 
     The same expression as `_send_periodic_query`: `vehicle_parked` is a
     tri-state, and `None` (no data yet) must count as *not* active, because
     nothing has told us the car is moving.
+
+    ``motion_evidence`` is the third signal, and it exists because the parked
+    verdict is read from ``instant.drive``: when that block stops being updated
+    - the car being driven while the payloads carry only charge and odometer
+    (issue #35, 2026-11-25) - the verdict stays "parked" for the whole drive,
+    the timer keeps asking passively once an hour, and the stale sections never
+    get repaired. An odometer that advanced is movement the verdict missed.
     """
-    return bool(is_charging) or parked is False
+    return bool(is_charging) or parked is False or bool(motion_evidence)
 
 
 def query_interval_seconds(
@@ -61,6 +70,7 @@ def query_interval_seconds(
     scan_interval: float,
     parked_scan_interval: float,
     charging_hint: bool = False,
+    motion_evidence: bool = False,
 ) -> float:
     """How often the periodic MQTT query is allowed to fire right now.
 
@@ -70,7 +80,7 @@ def query_interval_seconds(
     car is the caller's decision and is not this function's business - see
     ``_send_periodic_query``, which keeps them passive.
     """
-    if is_active(parked, is_charging) or charging_hint:
+    if is_active(parked, is_charging, motion_evidence) or charging_hint:
         return scan_interval
     return parked_scan_interval
 

@@ -198,6 +198,29 @@ def rest_motion_evidence(widget: Any, held: Any) -> tuple[bool, str | None]:
     return False, None
 
 
+def odometer_advanced(previous: Any, new: Any) -> bool:
+    """Whether *new* carries an odometer ahead of *previous*'s.
+
+    Issue #35 (2026-11-25, P7+): the drive block froze at P while the car was
+    driven home, and every entity that reads ``instant.drive`` or the charge gun
+    stayed stale for the whole drive and the charge that followed - but the
+    odometer in the same frames kept climbing (496 -> 508 km). A car whose
+    odometer advances is moving, whatever a possibly hours-old ``drive`` block
+    says, so this is the evidence that keeps the cadence out of "parked" and
+    lets a force-upload refresh the sections the pushes stopped carrying.
+
+    Either side unknown is "no evidence": a missing odometer must never be read
+    as movement, or a sleeping car's stub could become a wake.
+    """
+    before = _as_float(
+        _dig(previous, ("msg_content", "instant", "odometer", "total_mileage"))
+    )
+    after = _as_float(_dig(new, ("msg_content", "instant", "odometer", "total_mileage")))
+    if before is None or after is None:
+        return False
+    return after > before + ODOMETER_ADVANCE_TOLERANCE_KM
+
+
 #: ``interval.drive.coordValid`` encodings. The car sets 1 when the coordinates
 #: in this frame are a current fix and 0 when it is reporting its last known
 #: position instead. Anything we cannot read is None - "the car did not say" -

@@ -66,7 +66,12 @@ class TestTheHintNeverWakes(unittest.TestCase):
         )
         body = ast.unparse(query)
         # `active` gates the wake, the hint only gates how soon we ask.
-        self.assertIn("active = coordinator.is_charging or coordinator.vehicle_parked is False", body)
+        # The expression moved into poll_status.is_active when issue #35 added
+        # motion evidence as a third reason to be active; the property being
+        # pinned is unchanged: only the car's own state (or an odometer that
+        # moved) may authorise a force-upload, never the charging hint.
+        self.assertIn("active = poll_status.is_active(", body)
+        self.assertIn("coordinator.motion_evidence_recent()", body)
         self.assertIn("if active:", body)
         self.assertNotIn("if active or hint:", body)
         self.assertNotIn("hint or active", body)
@@ -74,7 +79,7 @@ class TestTheHintNeverWakes(unittest.TestCase):
     def test_the_interval_helper_takes_the_hint(self):
         source = (_component.component_dir() / "poll_status.py").read_text(encoding="utf-8")
         self.assertIn("charging_hint: bool = False", source)
-        self.assertIn("if is_active(parked, is_charging) or charging_hint:", source)
+        self.assertIn("if is_active(parked, is_charging, motion_evidence) or charging_hint:", source)
 
 
 class TestTheRefusalSaysWhy(unittest.TestCase):

@@ -411,6 +411,17 @@ class XPengLastDataUpdateSensor(XPengEntity, SensorEntity):
         return getattr(self.coordinator, "last_data_timestamp", None)
 
 
+def _motion_evidence(coordinator: XPengDataCoordinator) -> bool:
+    """Whether anything showed the car moving, for the cadence predicates.
+
+    Defensive because the polling-status entities are also instantiated in tests
+    with a coordinator stub that only carries what a single sensor reads (issue
+    #35 added the third argument to ``poll_status.is_active``).
+    """
+    recent = getattr(coordinator, "motion_evidence_recent", None)
+    return bool(recent()) if callable(recent) else False
+
+
 class XPengPolledSensor(XPengEntity, SensorEntity):
     """An XPENG diagnostic sensor that Home Assistant polls itself.
 
@@ -463,7 +474,9 @@ class XPengPollingStatusSensor(XPengPolledSensor):
         return poll_status.describe(
             connected=bool(status.get("mqtt_connected")),
             active=poll_status.is_active(
-                self.coordinator.vehicle_parked, self.coordinator.is_charging
+                self.coordinator.vehicle_parked,
+                self.coordinator.is_charging,
+                _motion_evidence(self.coordinator),
             ),
             # Staleness, not socket silence: a sleeping car's stub answers the
             # topic without carrying anything, so reporting that as "not silent"
@@ -483,8 +496,9 @@ class XPengPollingStatusSensor(XPengPolledSensor):
         status = self._poll()
         if not status:
             return {}
+        motion = _motion_evidence(self.coordinator)
         active = poll_status.is_active(
-            self.coordinator.vehicle_parked, self.coordinator.is_charging
+            self.coordinator.vehicle_parked, self.coordinator.is_charging, motion
         )
         interval = poll_status.query_interval_seconds(
             self.coordinator.vehicle_parked,
@@ -494,6 +508,7 @@ class XPengPollingStatusSensor(XPengPolledSensor):
             # Reported, not acted on: the sensor has to describe the cadence the
             # timer is actually using, hint included.
             self.coordinator.external_charging_hint,
+            motion,
         )
         attrs: dict[str, Any] = {
             "cadence": "active" if active else "parked",
@@ -513,6 +528,12 @@ class XPengPollingStatusSensor(XPengPolledSensor):
             "rest_poll_interval_seconds": int(status.get("rest_interval_seconds") or 0),
             "last_query": status.get("last_query_kind"),
             "escalations_this_session": int(status.get("escalations") or 0),
+            # Issue #36: the values shown at startup can be a cache from disk,
+            # not something the car said this session - and `last_data_update`
+            # then carries the cache's own age. Say which it is.
+            "state_restored": bool(
+                getattr(self.coordinator, "state_is_restored", False)
+            ),
         }
         last_query = status.get("last_query_at")
         if last_query:

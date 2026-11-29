@@ -95,6 +95,51 @@ def should_escalate(
     return True
 
 
+#: Minimum gap between two force-uploads justified by a cloud stall: the
+#: fallback's own widget turned out to be *behind* what the integration holds,
+#: so the cloud's stored snapshot is the stale one. Thirty minutes: the same
+#: order as the parked patience above, so a snapshot that is behind keeps the
+#: car on the sleeping-car cadence of wakes rather than turning every fallback
+#: poll (five minutes) into one.
+CLOUD_STALL_ESCALATE_BACKOFF_SECONDS: float = 30 * 60
+
+
+def should_escalate_cloud_stall(
+    silence_seconds: float,
+    last_escalation: float,
+    now: float,
+    widget_behind_at: float,
+    escalate_after: float = ESCALATE_AFTER_SECONDS,
+    stall_backoff: float = CLOUD_STALL_ESCALATE_BACKOFF_SECONDS,
+) -> bool:
+    """Whether a stale-widget snapshot justifies a force-upload outside the budget.
+
+    Issue #34 (2026-11-27): on 0.6.51 the fallback was finally being polled, and
+    its widget answered with an *older* snapshot than the integration held -
+    `14 488 km` against `15 158 km`, 218 times, with the car charging at 50 %
+    while Home Assistant sat at 32 %. The replay guard refuses that widget
+    (rightly: it would move the state backwards), which leaves the fallback with
+    nothing to do, and the sleeping-car budget already spent by earlier
+    escalations. The only thing that can refill the state is the car itself, so
+    one bounded wake has to be allowed.
+
+    Same three bounds as `should_escalate_moving`: the caller's staleness
+    patience still applies (a stall is a reason to skip the 12 h budget, not the
+    30 minute wait); the evidence must be newer than the last escalation, so one
+    observation buys one wake; and `stall_backoff` since that wake, so a cloud
+    snapshot that stays behind is not woken every five minutes.
+    """
+    if silence_seconds < escalate_after:
+        return False
+    if not widget_behind_at:
+        return False
+    if last_escalation and (now - last_escalation) < stall_backoff:
+        return False
+    if last_escalation and widget_behind_at <= last_escalation:
+        return False
+    return True
+
+
 def should_escalate_moving(
     silence_seconds: float,
     last_escalation: float,

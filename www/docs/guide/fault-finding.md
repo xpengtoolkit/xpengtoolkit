@@ -106,6 +106,28 @@ still applies. Issue #3's 2026-10-23 capture is the case this closes: 426 minute
 without meaningful data while the REST odometer advanced 67 km and the last
 accepted state still said parked.
 
+### The car is being driven, but the state says parked {#drive-block-stale}
+
+Issue [#35](https://github.com/xpengtoolkit/xpengtoolkit/issues/35) (P7+, 0.6.50)
+showed the parked verdict reading a block that had stopped arriving: the odometer
+and SoC kept updating every few minutes from the push (`496 → 508 km`), while
+`instant.drive` stayed at `P` — so `polling_status` said `Parked` for the whole
+drive, the timer kept asking passively once an hour, and the location, gear, plug
+and charging entities that read the same frames never refreshed. The official app
+was current throughout.
+
+The cadence now has a third signal: **an odometer that advanced** is movement,
+whatever the drive block still claims, and it makes the integration `Active` for
+fifteen minutes (force-uploading on `scan_interval`) so the sections the pushes
+stopped carrying get refreshed. The parked *verdict* itself is deliberately not
+rewritten — the energy guards key on it, and a cadence fix must not loosen them.
+
+If you see this, the useful capture is a debug log of
+`custom_components.xpeng.mqtt_client` for a minute of driving: the
+`Partial state (… keys=[…])` lines name exactly which `instant` sections the car
+is sending, which is the difference between "the cloud withheld drive" and "the
+car stopped sending it".
+
 ## The car's location is stale after parking — or after a drive {#location-is-stale}
 
 The tracker only knows where the car last **told** it. Position arrives in the car's
@@ -185,6 +207,18 @@ snapshot ages the gate open and the REST fallback takes over within
 `rest_scan_interval`. A frame whose sections are identical to the held state is not
 freshness either way, which is exactly what makes a replay distinguishable.
 
+When the *widget itself* is the stale one, no merge can help: the follow-up on #34
+showed it returning `14 488 km` against `15 158 km` held, 218 times, while the car
+charged. That observation is now recorded as evidence for the watchdog, which may
+spend one force-upload outside the 12-hour parked budget when the fallback's
+widget has come back behind the held state — at most once per 30 minutes, and only
+while the fallback is actually being polled. The log line names it:
+
+```
+Watchdog: 51min without fresh vehicle data and the REST fallback's widget is
+behind the state we hold (4min ago) — sending ONE force-upload
+```
+
 ### A scheduled charge that nobody watched, and the SOC that froze (before 0.6.40)
 
 "A parked car's charge can only fall" has one other exception, and issue
@@ -253,6 +287,24 @@ Home Assistant 2026.10 no longer exposes persistent notifications as
 app's failure notification will not find it — look in the notifications panel in
 the UI.
 :::
+
+### The values are old but `last_updated` is not
+
+Home Assistant's own `last_updated` says when an entity was *written*, not when
+the car last said anything, and after a restart or a re-onboarding it is written
+with a cache from disk. Read `sensor.xpeng_<vehicle>_last_data_update` instead —
+it carries the timestamp of the last state the car actually delivered — and check
+`state_restored` on the polling-status sensor: `true` means what you are looking
+at came from the cache, not from this session.
+
+Issue [#36](https://github.com/xpengtoolkit/xpengtoolkit/issues/36) is that trap
+in its worst form: a newly onboarded G6 restored an eleven-day-old cache (the
+state store is keyed by VIN, so a previous entry for the same car leaves it
+behind), and the integration then waited its normal 30 minutes before asking the
+car anything. A restored state older than the 12-hour escalation budget now seeds
+the "data arrived" clock, so the first watchdog tick is allowed to wake the car,
+and `seconds_since_data` reports the cache's real age instead of counting from
+setup.
 
 ## The energy sensor reads zero {#the-energy-sensor-reads-zero}
 

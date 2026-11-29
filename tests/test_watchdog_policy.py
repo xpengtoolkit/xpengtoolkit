@@ -343,14 +343,103 @@ class TestMotionEscalation(unittest.TestCase):
             )
         )
 
-    def test_the_watchdog_asks_both_questions(self):
-        """Pinned at the call site: the sleeping-car rule is never replaced."""
+class TestCloudStallEscalation(unittest.TestCase):
+    """A fallback whose own widget is behind cannot repair anything.
+
+    Issue #34's follow-up (2026-11-27, 0.6.51): the widget was finally being
+    polled and answered with `14 488 km` against `15 158 km` held, 218 times,
+    while the car charged at 50 % and Home Assistant sat at 32 %. The replay
+    guard rightly refuses that snapshot, which leaves the fallback with nothing
+    to do - only the car can refill the state, so one wake has to be allowed.
+    These pin the bounds that keep that from becoming a wake every five minutes.
+    """
+
+    def test_the_bound_is_the_documented_one(self):
+        self.assertEqual(policy.CLOUD_STALL_ESCALATE_BACKOFF_SECONDS, 30 * MINUTE)
+
+    def test_it_is_shorter_than_the_sleeping_car_budget(self):
+        self.assertLess(
+            policy.CLOUD_STALL_ESCALATE_BACKOFF_SECONDS,
+            policy.ESCALATE_BACKOFF_SECONDS,
+        )
+
+    def test_no_evidence_is_no_escalation(self):
+        self.assertFalse(
+            policy.should_escalate_cloud_stall(4 * HOUR, 0.0, 100_000.0, 0.0)
+        )
+
+    def test_patience_still_applies(self):
+        now = 100_000.0
+        self.assertFalse(
+            policy.should_escalate_cloud_stall(
+                10 * MINUTE, 0.0, now, widget_behind_at=now - MINUTE
+            )
+        )
+
+    def test_a_behind_widget_escapes_a_budget_spent_an_hour_ago(self):
+        now = 100_000.0
+        self.assertTrue(
+            policy.should_escalate_cloud_stall(
+                policy.ESCALATE_AFTER_SECONDS,
+                last_escalation=now - HOUR,
+                now=now,
+                widget_behind_at=now - policy.ESCALATE_AFTER_SECONDS,
+            )
+        )
+
+    def test_one_observation_buys_one_wake(self):
+        """Evidence older than the last wake must not re-arm it."""
+        now = 100_000.0
+        self.assertFalse(
+            policy.should_escalate_cloud_stall(
+                2 * HOUR,
+                last_escalation=now - HOUR,
+                now=now,
+                widget_behind_at=now - 2 * HOUR,
+            )
+        )
+
+    def test_a_cadence_applies_between_them(self):
+        now = 100_000.0
+        self.assertFalse(
+            policy.should_escalate_cloud_stall(
+                2 * HOUR,
+                last_escalation=now - 5 * MINUTE,
+                now=now,
+                widget_behind_at=now - 5 * MINUTE,
+            )
+        )
+        self.assertTrue(
+            policy.should_escalate_cloud_stall(
+                2 * HOUR,
+                last_escalation=now - 5 * MINUTE,
+                now=now + policy.CLOUD_STALL_ESCALATE_BACKOFF_SECONDS,
+                widget_behind_at=now,
+            )
+        )
+
+
+class TestTheCallSiteAsksEveryQuestion(unittest.TestCase):
+    def test_the_watchdog_asks_every_question_it_has(self):
+        """Pinned at the call site: the sleeping-car rule is never replaced.
+
+        Three reasons can authorise a wake outside the 12 h budget, and each has
+        to be asked separately: motion the pushes never delivered (#3), and a
+        widget that came back behind what we hold (#34). An `or` that dropped one
+        of them would still read fine, which is why the assignment is pinned.
+        """
         source = (_component.component_dir() / "__init__.py").read_text(encoding="utf-8")
         self.assertIn("should_escalate(", source)
         self.assertIn("should_escalate_moving(", source)
-        self.assertIn(
-            "escalation_allowed = pending_escalation or motion_escalation", source
-        )
+        self.assertIn("should_escalate_cloud_stall(", source)
+        start = source.index("escalation_allowed = (")
+        block = source[start : source.index(")", start) + 1]
+        for reason in (
+            "pending_escalation",
+            "motion_escalation",
+            "cloud_stall_escalation",
+        ):
+            self.assertIn(reason, block)
 
 
 if __name__ == "__main__":
