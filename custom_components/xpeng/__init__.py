@@ -1843,7 +1843,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # refresh+reconnect and holds the same reconnect lock.
         if refresh_state.get("refreshing"):
             return
-        parked = coordinator.vehicle_parked is not False and not coordinator.is_charging
+        # Issue #35 (0.6.52 follow-up, 2026-11-30): the backoff is decided by the
+        # same parked verdict the cadence reads, and that verdict comes from a
+        # drive block which can be hours old while the car is being driven. The
+        # p7+ capture showed what that costs: a force-upload cannot punch through
+        # a wedged session - only the reconnect does - so the one thing that would
+        # have recovered a 30-minute stall was the reconnect, waiting out the
+        # parked-car backoff. Motion evidence is the same evidence the cadence
+        # already uses, and a moving car is exactly the case where reconnecting is
+        # cheap and worth it.
+        parked = (
+            coordinator.vehicle_parked is not False
+            and not coordinator.is_charging
+            and not coordinator.motion_evidence_recent()
+        )
         reconnect_backoff = (
             PARKED_RECONNECT_BACKOFF if parked else RECONNECT_BACKOFF
         )

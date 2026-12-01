@@ -154,6 +154,80 @@ class TestTheDescriptionsUseTheMapping(unittest.TestCase):
         self.assertIn('value_path="msg_content.instant.charge"', block)
 
 
+class TestThePerVehicleEncoding(unittest.TestCase):
+    """Issue #37: the same field means two things on two cars.
+
+    A G6 Facelift (vehicleTypeCode FF, XOS 5.9.5.8906) answered a successful
+    *open* command with `slow_charge_port_status: 0` and a successful *close*
+    with `2`, with the flap physically following each command - the reverse of the
+    reference car above, whose 0 is shut and 1 is open. No payload-only signal
+    separates them (`fast_charge_port_status` read 0 in both of his states), so
+    the vehicle type code decides, and only for the values actually observed.
+    """
+
+    def test_ff_reads_zero_as_open_and_two_as_closed(self):
+        self.assertEqual(
+            port.charge_port_state_for(
+                {**UNPLUGGED, "slow_charge_port_status": 0}, "FF"
+            ),
+            "Open",
+        )
+        self.assertEqual(
+            port.charge_port_state_for(
+                {**UNPLUGGED, "slow_charge_port_status": 2}, "FF"
+            ),
+            "Closed",
+        )
+
+    def test_the_type_code_is_case_insensitive(self):
+        self.assertEqual(
+            port.charge_port_state_for(
+                {**UNPLUGGED, "slow_charge_port_status": 0}, " ff "
+            ),
+            "Open",
+        )
+
+    def test_an_unobserved_value_on_that_car_is_not_guessed(self):
+        """1 was never seen on FF; reading it as another car's "open" would be a
+        guess, and the entity falls back to unknown for it."""
+        self.assertEqual(
+            port.charge_port_state_for(
+                {**UNPLUGGED, "slow_charge_port_status": 1}, "FF"
+            ),
+            "Unknown (1)",
+        )
+
+    def test_every_other_car_keeps_the_measured_mapping(self):
+        for vehicle_type in (None, "", "FA", "F30", "G6"):
+            self.assertEqual(
+                port.charge_port_state_for(
+                    {**UNPLUGGED, "slow_charge_port_status": 0}, vehicle_type
+                ),
+                "Closed",
+                vehicle_type,
+            )
+            self.assertEqual(
+                port.charge_port_state_for(
+                    {**UNPLUGGED, "slow_charge_port_status": 1}, vehicle_type
+                ),
+                "Open",
+                vehicle_type,
+            )
+
+    def test_a_cable_still_wins_over_the_port_field(self):
+        plugged = {**UNPLUGGED, "slow_charge_port_status": 0, "charge_gun_status": 4}
+        self.assertEqual(port.charge_port_state_for(plugged, "FF"), "Connected")
+
+    def test_the_sensor_and_cover_use_the_vehicle_type_aware_helper(self):
+        sensor = (_component.component_dir() / "sensor.py").read_text(encoding="utf-8")
+        cover = (_component.component_dir() / "cover.py").read_text(encoding="utf-8")
+        self.assertIn("class XPengChargePortSensor(XPengSensor)", sensor)
+        self.assertIn("charge_port_state_for(", sensor)
+        self.assertIn('description.key != "slow_charge_port"', sensor)
+        self.assertIn("charge_port_state_for(", cover)
+        self.assertNotIn("charge_port_state(instant.get", cover)
+
+
 class TestTheChargingState(unittest.TestCase):
     """Code 15 is not "Scheduled" on this car.
 

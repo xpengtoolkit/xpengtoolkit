@@ -14,7 +14,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .charge_port import charge_port_state, controls_enabled
+from .charge_port import charge_port_state_for, controls_enabled
 from .command_execution import async_send_confirmed
 from .command_policy import GROUP_ACCESS, GROUP_CHARGING, GROUP_SECURING, default_policy
 from .const import DOMAIN
@@ -121,7 +121,10 @@ class XPengCover(XPengEntity, CoverEntity):
             return {0: True, 1: False}.get(value) if type(value) is int else None
         if self._key == "charge_port":
             return {"Closed": True, "Open": False, "Connected": False}.get(
-                charge_port_state(instant.get("charge"))
+                charge_port_state_for(
+                    instant.get("charge"),
+                    getattr(self.coordinator, "vehicle_type_code", None),
+                )
             )
         positions = self._window_positions()
         if any(position < 100 for position in positions.values()):
@@ -146,7 +149,12 @@ class XPengCover(XPengEntity, CoverEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         if self._key == "charge_port":
-            return {"port_state": charge_port_state(self._instant().get("charge"))}
+            return {
+                "port_state": charge_port_state_for(
+                    self._instant().get("charge"),
+                    getattr(self.coordinator, "vehicle_type_code", None),
+                )
+            }
         if self._key == "windows":
             return {
                 "window_positions_closed_percent": self._window_positions(),

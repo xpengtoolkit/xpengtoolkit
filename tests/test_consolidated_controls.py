@@ -173,6 +173,27 @@ class CoverTests(unittest.IsolatedAsyncioTestCase):
         await e.async_close_cover()
         send.assert_called_once()
 
+    async def test_the_charge_port_cover_reads_the_cars_own_encoding(self):
+        """Issue #37: on a G6 Facelift, 0 is *open* and 2 is closed."""
+        for value, expected_closed in ((0, False), (2, True)):
+            e, _send = self.make(
+                "charge_port",
+                state(charge={"slow_charge_port_status": value,
+                              "charge_gun_status": 0}),
+            )
+            e.coordinator.vehicle_type_code = "FF"
+            self.assertEqual(e.is_closed, expected_closed, value)
+            self.assertIn(
+                e.extra_state_attributes["port_state"],
+                ("Open", "Closed"),
+            )
+        # The same payload on an unmeasured car keeps the reference mapping.
+        e, _send = self.make(
+            "charge_port", state(charge={"slow_charge_port_status": 0,
+                                         "charge_gun_status": 0})
+        )
+        self.assertTrue(e.is_closed)
+
     async def test_read_only_withdraws_features_and_blocks_direct_calls(self):
         e, send = self.make("trunk", p=policy.CommandPolicy.from_preset("read_only"))
         self.assertEqual(e.supported_features, 0)

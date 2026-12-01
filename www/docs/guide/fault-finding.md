@@ -122,6 +122,17 @@ fifteen minutes (force-uploading on `scan_interval`) so the sections the pushes
 stopped carrying get refreshed. The parked *verdict* itself is deliberately not
 rewritten — the energy guards key on it, and a cadence fix must not loosen them.
 
+The same evidence now also decides the **reconnect** backoff, which is the part
+that actually recovers a wedged fan-out: a force-upload cannot punch through a
+stalled session, but a reconnect can — and with a frozen `P` the watchdog was
+waiting out the 30-minute parked-car backoff. A moving car now reconnects on the
+10-minute active cycle.
+
+One reading that misleads: `polling_status` shows `Silent` while nothing is
+arriving even if the cadence is `active`, because the state word ranks "no data"
+above "what cadence am I on". The `cadence` attribute is the one to watch for
+that question.
+
 If you see this, the useful capture is a debug log of
 `custom_components.xpeng.mqtt_client` for a minute of driving: the
 `Partial state (… keys=[…])` lines name exactly which `instant` sections the car
@@ -382,7 +393,20 @@ confirmed ventilation and closing on 22 October 2026. Neither full opening nor a
 
 Charge-port motor actions are unavailable when **Motorized charge-port controls**
 is off or model configuration identifies a manual flap. The port's measured
-state remains available. Charging start/stop is a different operation: it needs
+state remains available.
+
+That measured state is per-model, and issue
+[#37](https://github.com/xpengtoolkit/xpengtoolkit/issues/37) is the case where
+the same number means two things. On the reference G6 the port field reads `0`
+with the flap shut, `1` with it open and `2` with a cable in it; on a G6 Facelift
+(`vehicleTypeCode` `FF`) a successful *open* is answered with `0` and a
+successful *close* with `2`, so the port read "Closed" in every state. The
+integration now decodes that field against the car's own vehicle type where one
+has been measured to disagree, and `Unknown (n)` for a value that car has never
+reported — it never borrows another model's guess. If your port claims a state it
+is not in, the `port_state` attribute on `cover.xpeng_<vehicle>_charge_port` plus a
+debug log of the open and close commands (the `service_type=4` response carries
+the port field) is what identifies your model's encoding. Charging start/stop is a different operation: it needs
 a connected cable and a ready station. Vehicle code 10401 is a charging-start
 failure, not evidence that the charge flap is unsupported.
 

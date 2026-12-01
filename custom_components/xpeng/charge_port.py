@@ -197,6 +197,46 @@ def charge_port_state(charge: Any) -> str | None:
         return CHARGE_PORT_STATES[0]
     return CHARGE_PORT_STATES.get(port, f"Unknown ({port})")
 
+#: ``slow_charge_port_status`` encodings that disagree with the reference
+#: measurement, per ``vehicleTypeCode``.
+#:
+#: Issue #37 (2026-11-29, G6 Facelift, vehicleTypeCode FF, XOS 5.9.5.8906): a
+#: successful *open* command is answered with ``slow_charge_port_status: 0`` and a
+#: successful *close* with ``2``, with the flap physically following each command.
+#: That is the other way round from the reference G6 above (0 = shut, 1 = open),
+#: so the same number means two things on two cars - and nothing in the payload
+#: separates them: ``fast_charge_port_status`` read 0 in both of his states and
+#: ``charge_gun_status`` was empty in both.
+#:
+#: Only observed values are listed. An unobserved one reads "Unknown (n)" rather
+#: than being guessed from another car's encoding.
+CHARGE_PORT_STATES_BY_VEHICLE_TYPE: Final = {
+    "FF": {0: "Open", 2: "Closed"},
+}
+
+
+def charge_port_state_for(charge: Any, vehicle_type_code: Any = None) -> str | None:
+    """The charge port's display state, judged against this car's own encoding.
+
+    Falls back to :func:`charge_port_state` for every vehicle type that has not
+    been measured to disagree; only the table above changes the answer. One live
+    car is one data point, which is why the table is deliberately narrow.
+    """
+    if not isinstance(charge, dict):
+        return None
+    if charge_cable_attached(charge):
+        return CHARGE_PORT_STATES[CHARGE_PORT_CONNECTED]
+    port = charge.get("slow_charge_port_status")
+    if port is None:
+        return None
+    override = CHARGE_PORT_STATES_BY_VEHICLE_TYPE.get(
+        str(vehicle_type_code or "").strip().upper()
+    )
+    if override is not None and isinstance(port, int) and not isinstance(port, bool):
+        return override.get(port, f"Unknown ({port})")
+    return charge_port_state(charge)
+
+
 def charge_schedule_armed(charge: Any) -> bool:
     """Is the car's own charge plan switched on?
 

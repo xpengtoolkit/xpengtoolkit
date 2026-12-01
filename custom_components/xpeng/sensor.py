@@ -21,6 +21,7 @@ from homeassistant.helpers.event import (
 )
 
 from . import poll_status
+from .charge_port import charge_port_state_for
 from .const import DOMAIN, SENSOR_DESCRIPTIONS, XPengSensorEntityDescription
 from .coordinator import XPengDataCoordinator
 from .display_units import (
@@ -76,16 +77,25 @@ async def async_setup_entry(
         entry.options.get(CONF_TYRE_PRESSURE_UNIT)
     )
 
+    policy = getattr(coordinator, "command_policy", None) or default_policy()
+    # The charge port is the one description whose value needs the vehicle type
+    # code (issue #37), and `XPengSensor` evaluates `value_fn` with the section
+    # alone. Kept out of the generic list and added below as its own entity.
+    charge_port_description = next(
+        (d for d in SENSOR_DESCRIPTIONS if d.key == "slow_charge_port"), None
+    )
     entities: list[SensorEntity] = [
         XPengSensor(coordinator, description, tyre_pressure_unit)
         for description in SENSOR_DESCRIPTIONS
-        if include_legacy_entity(
-            entry,
-            getattr(coordinator, "command_policy", None) or default_policy(),
-            "sensor",
-            description.key,
-        )
+        if description.key != "slow_charge_port"
+        and include_legacy_entity(entry, policy, "sensor", description.key)
     ]
+    if charge_port_description is not None and include_legacy_entity(
+        entry, policy, "sensor", charge_port_description.key
+    ):
+        entities.append(
+            XPengChargePortSensor(coordinator, charge_port_description)
+        )
 
     # Add diagnostic sensors
     entities.append(XPengCredentialAgeSensor(coordinator))
@@ -173,6 +183,34 @@ class XPengSensor(XPengEntity, SensorEntity):
         )
         # HA enum sensors reject any value outside their declared options. The
         # cloud uses sentinels such as -1 before it has a charge-port reading.
+        if (
+            self.entity_description.device_class == SensorDeviceClass.ENUM
+            and value not in (self.entity_description.options or ())
+        ):
+            return None
+        return value
+
+
+class XPengChargePortSensor(XPengSensor):
+    """The charge port's display state, decoded for this vehicle type.
+
+    ``slow_charge_port_status`` does not mean the same thing on every car
+    (issue #37: on a G6 Facelift 0 is *open* and 2 is closed, the reverse of the
+    reference measurement). ``XPengSensor`` calls ``value_fn`` with the charge
+    section alone, so the vehicle type code is not available there; this
+    subclass is the one entity that needs it.
+    """
+
+    @property
+    def native_value(self) -> Any:
+        raw = self._get_nested_value(self.entity_description.value_path)
+        if raw is None:
+            return None
+        value = charge_port_state_for(
+            raw, getattr(self.coordinator, "vehicle_type_code", None)
+        )
+        # Same rule as the generic sensor: an enum sensor may only publish a
+        # declared option, and HA rejects anything else.
         if (
             self.entity_description.device_class == SensorDeviceClass.ENUM
             and value not in (self.entity_description.options or ())

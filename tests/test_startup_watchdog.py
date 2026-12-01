@@ -125,7 +125,8 @@ class IdentityIOTests(unittest.IsolatedAsyncioTestCase):
 
 class WatchdogDiagnosticTests(unittest.IsolatedAsyncioTestCase):
     async def tick(self, *, parked=True, charging=False, connected=True, stale=350,
-                   motion_age=None, can_wake=True, park_during_save=False):
+                   motion_age=None, can_wake=True, park_during_save=False,
+                   motion_evidence=False, since_reconnect=None):
         now = 100_000.0
         calls = []
         ns = functions("_silence_watchdog")
@@ -141,7 +142,12 @@ class WatchdogDiagnosticTests(unittest.IsolatedAsyncioTestCase):
         ns.update(
             time=SimpleNamespace(time=lambda: now), vin="TESTVIN", entry=object(),
             refresh_state={},
-            watchdog_state={"tick_count": 0, "last_reconnect": 0.0, "last_escalation": 0.0, "escalations": 0},
+            watchdog_state={"tick_count": 0,
+                            "last_reconnect": (
+                                0.0 if since_reconnect is None
+                                else now - since_reconnect
+                            ),
+                            "last_escalation": 0.0, "escalations": 0},
             SILENCE_THRESHOLD=300, RECONNECT_BACKOFF=600, PARKED_RECONNECT_BACKOFF=1800,
             ESCALATE_AFTER_SECONDS=policy.ESCALATE_AFTER_SECONDS,
             ESCALATE_BACKOFF_SECONDS=policy.ESCALATE_BACKOFF_SECONDS,
@@ -151,6 +157,7 @@ class WatchdogDiagnosticTests(unittest.IsolatedAsyncioTestCase):
             coordinator=SimpleNamespace(vehicle_parked=parked, is_charging=charging,
                 last_motion_at=now - motion_age if motion_age is not None else 0.0,
                 last_widget_behind_at=0.0,
+                motion_evidence_recent=lambda: motion_evidence,
                 command_policy=SimpleNamespace(can_wake=lambda: can_wake), set_poll_status=lambda **kwargs: None),
             mqtt_client=SimpleNamespace(connected=connected, last_state_msg_ts=now - 350,
                 last_msg_ts=now - 350, last_meaningful_state_ts=now - stale,
@@ -172,6 +179,26 @@ class WatchdogDiagnosticTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(("reconnect",), calls)
         self.assertIn(("query",), calls)
         self.assertNotIn("cloud-side", " ".join(r.getMessage() for r in logs))
+
+    async def test_a_moving_car_reconnects_on_the_active_backoff(self):
+        """Issue #35's remaining half: the reconnect is what unsticks a wedge.
+
+        A car being driven with a frozen `instant.drive` block reads "parked", so
+        the reconnect waited out PARKED_RECONNECT_BACKOFF (30 min) while the
+        force-uploads could not punch through. Motion evidence is the same signal
+        the cadence already trusts, so it decides the backoff too.
+        """
+        _logs, calls = await self.tick(
+            parked=True, motion_evidence=True, since_reconnect=1200
+        )
+        self.assertIn(("reconnect",), calls)
+
+    async def test_a_parked_car_keeps_the_long_backoff(self):
+        """No motion evidence, no shortcut: 20 minutes is still inside 30."""
+        _logs, calls = await self.tick(
+            parked=True, motion_evidence=False, since_reconnect=1200
+        )
+        self.assertNotIn(("reconnect",), calls)
 
     async def test_active_unknown_and_disconnected_connections_still_warn(self):
         for kwargs in ({"parked": False}, {"parked": None}, {"charging": True}, {"connected": False}):
