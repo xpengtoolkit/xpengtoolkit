@@ -170,6 +170,40 @@ class TheWidgetBehindTheHeldStateIsEvidence(unittest.TestCase):
         )
 
 
+class TheEnergyAgeIsItsOwnClock(unittest.TestCase):
+    """Issue #34's Q4: "when was the battery last measured" is not "when did MQTT
+    last speak". A replayed snapshot answers the second and not the first."""
+
+    def test_nothing_measured_yet_is_unknown(self):
+        coord = _eg._coordinator_with(None)
+        self.assertIsNone(coord.energy_data_age_seconds())
+
+    def test_the_age_counts_from_the_last_changed_energy_value(self):
+        coord = _eg._coordinator_with(None)
+        coord.set_vehicle_data({**_eg._state(60), "has_fresh_energy_data": True})
+        self.assertLess(coord.energy_data_age_seconds(), 5)
+        coord.last_energy_data_timestamp = datetime.now(timezone.utc) - timedelta(
+            hours=3
+        )
+        self.assertAlmostEqual(coord.energy_data_age_seconds(), 3 * 3600, delta=5)
+
+    def test_a_replayed_snapshot_does_not_reset_it(self):
+        """The clock only moves when the values move (0.6.52's rule)."""
+        coord = _eg._coordinator_with(None)
+        frame = {**_eg._state(60), "has_fresh_energy_data": True}
+        coord.set_vehicle_data(frame)
+        coord.last_energy_data_timestamp -= timedelta(hours=2)
+        coord.set_vehicle_data({**_eg._state(60), "has_fresh_energy_data": True})
+        self.assertGreater(coord.energy_data_age_seconds(), 7000)
+
+    def test_the_polling_status_exposes_it(self):
+        sensor = (_component.component_dir() / "sensor.py").read_text(encoding="utf-8")
+        self.assertIn('"energy_data_age_seconds"', sensor)
+        self.assertIn("energy_data_age_seconds", (
+            _component.component_dir() / "coordinator.py"
+        ).read_text(encoding="utf-8"))
+
+
 class TheDataClockCanStartFromTheCache(unittest.TestCase):
     """Issue #36: a restored state is not "we have just started"."""
 

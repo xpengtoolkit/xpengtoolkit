@@ -573,6 +573,15 @@ class XPengPollingStatusSensor(XPengPolledSensor):
                 getattr(self.coordinator, "state_is_restored", False)
             ),
         }
+        # Issue #34: "when was the battery last measured" is a different
+        # question from "when did MQTT last deliver a state" - a replayed
+        # snapshot answers the second and not the first. Omitted until something
+        # has actually carried a changed energy value.
+        energy_age = getattr(self.coordinator, "energy_data_age_seconds", None)
+        if callable(energy_age):
+            age = energy_age()
+            if age is not None:
+                attrs["energy_data_age_seconds"] = int(age)
         last_query = status.get("last_query_at")
         if last_query:
             attrs["last_query_at"] = _iso(last_query)

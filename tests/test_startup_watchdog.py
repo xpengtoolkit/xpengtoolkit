@@ -126,7 +126,10 @@ class IdentityIOTests(unittest.IsolatedAsyncioTestCase):
 class WatchdogDiagnosticTests(unittest.IsolatedAsyncioTestCase):
     async def tick(self, *, parked=True, charging=False, connected=True, stale=350,
                    motion_age=None, can_wake=True, park_during_save=False,
-                   motion_evidence=False, since_reconnect=None):
+                   motion_evidence=False, since_reconnect=None,
+                   state_silence=350, last_escalation_age=None,
+                   widget_behind_age=None, cloud_stall_reconnect_age=None,
+                   expect_logs=True):
         now = 100_000.0
         calls = []
         ns = functions("_silence_watchdog")
@@ -142,12 +145,21 @@ class WatchdogDiagnosticTests(unittest.IsolatedAsyncioTestCase):
         ns.update(
             time=SimpleNamespace(time=lambda: now), vin="TESTVIN", entry=object(),
             refresh_state={},
-            watchdog_state={"tick_count": 0,
-                            "last_reconnect": (
-                                0.0 if since_reconnect is None
-                                else now - since_reconnect
-                            ),
-                            "last_escalation": 0.0, "escalations": 0},
+            watchdog_state={
+                "tick_count": 0,
+                "last_reconnect": (
+                    0.0 if since_reconnect is None else now - since_reconnect
+                ),
+                "last_escalation": (
+                    0.0 if last_escalation_age is None
+                    else now - last_escalation_age
+                ),
+                "escalations": 0,
+                "cloud_stall_reconnect_at": (
+                    0.0 if cloud_stall_reconnect_age is None
+                    else now - cloud_stall_reconnect_age
+                ),
+            },
             SILENCE_THRESHOLD=300, RECONNECT_BACKOFF=600, PARKED_RECONNECT_BACKOFF=1800,
             ESCALATE_AFTER_SECONDS=policy.ESCALATE_AFTER_SECONDS,
             ESCALATE_BACKOFF_SECONDS=policy.ESCALATE_BACKOFF_SECONDS,
@@ -156,17 +168,26 @@ class WatchdogDiagnosticTests(unittest.IsolatedAsyncioTestCase):
             poll_status=SimpleNamespace(is_escalated=lambda *args, **kwargs: False),
             coordinator=SimpleNamespace(vehicle_parked=parked, is_charging=charging,
                 last_motion_at=now - motion_age if motion_age is not None else 0.0,
-                last_widget_behind_at=0.0,
+                last_widget_behind_at=(
+                    0.0 if widget_behind_age is None else now - widget_behind_age
+                ),
                 motion_evidence_recent=lambda: motion_evidence,
                 command_policy=SimpleNamespace(can_wake=lambda: can_wake), set_poll_status=lambda **kwargs: None),
-            mqtt_client=SimpleNamespace(connected=connected, last_state_msg_ts=now - 350,
-                last_msg_ts=now - 350, last_meaningful_state_ts=now - stale,
+            mqtt_client=SimpleNamespace(connected=connected,
+                last_state_msg_ts=now - state_silence,
+                last_msg_ts=now - state_silence, last_meaningful_state_ts=now - stale,
                 reconnect=lambda *args: calls.append(("reconnect",)) or True,
                 send_query=lambda *args: calls.append(("query",)),
                 send_command=lambda *args: calls.append(("command", *args))),
             hass=SimpleNamespace(async_add_executor_job=executor), watchdog_store=SimpleNamespace(async_save=save),
             _refresh_creds_sync=lambda *args: None,
         )
+        if not expect_logs:
+            # A quiet steady-state tick logs nothing at INFO, and assertLogs
+            # treats that as a failure - not what a test about a silent state is
+            # asserting.
+            await ns["_silence_watchdog"](None)
+            return [], calls
         with self.assertLogs("xpeng.test", level="INFO") as logs:
             await ns["_silence_watchdog"](None)
         self.assertFalse(any(r.levelno >= logging.ERROR for r in logs.records))
@@ -179,6 +200,51 @@ class WatchdogDiagnosticTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(("reconnect",), calls)
         self.assertIn(("query",), calls)
         self.assertNotIn("cloud-side", " ".join(r.getMessage() for r in logs))
+
+    async def test_a_wedged_cloud_reconnects_before_spending_a_wake(self):
+        """Issue #34's follow-up: the cheap recovery comes first.
+
+        The reporter's 21-hour stall showed the pattern: a reconnect at
+        13:30:52 got a 283 B stub, and a force-upload a minute later got the full
+        state. Both are needed - but the reconnect costs the car nothing, so the
+        first cloud-stall opportunity of a stall goes on re-routing the session
+        and the wake is held back for the next tick.
+        """
+        _logs, calls = await self.tick(
+            stale=1900,
+            state_silence=60,
+            last_escalation_age=3600,
+            widget_behind_age=60,
+        )
+        kinds = [call[0] for call in calls]
+        self.assertIn("reconnect", kinds)
+        self.assertNotIn("command", kinds, "the wake must wait for the reconnect")
+
+    async def test_the_wake_follows_a_reconnect_that_did_not_help(self):
+        """One reconnect per stall; after that the wake is allowed again."""
+        _logs, calls = await self.tick(
+            stale=1900,
+            state_silence=60,
+            last_escalation_age=3600,
+            widget_behind_age=60,
+            cloud_stall_reconnect_age=60,
+        )
+        kinds = [call[0] for call in calls]
+        self.assertIn("command", kinds)
+
+    async def test_a_stall_that_recovers_gets_its_reconnect_back(self):
+        """Data flowing again clears the marker, so the next stall is cheap too."""
+        _logs, calls = await self.tick(
+            stale=60,
+            state_silence=60,
+            last_escalation_age=3600,
+            widget_behind_age=60,
+            cloud_stall_reconnect_age=60,
+            expect_logs=False,
+        )
+        kinds = [call[0] for call in calls]
+        self.assertNotIn("command", kinds)
+        self.assertNotIn("reconnect", kinds)
 
     async def test_a_moving_car_reconnects_on_the_active_backoff(self):
         """Issue #35's remaining half: the reconnect is what unsticks a wedge.

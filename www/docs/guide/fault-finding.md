@@ -74,7 +74,16 @@ Ruled out by measurement, so it is not worth re-treading:
 ## Silent and parked {#silent-and-parked}
 
 `sensor.xpeng_<vehicle>_polling_status` is the one-word answer to "what is the
-connection doing?":
+connection doing?".
+
+Two attributes answer "when was this actually measured?", which the state word
+cannot: `seconds_since_data` is the age of the last state that carried
+*something*, and `energy_data_age_seconds` is the age of the last state that
+carried a **changed** SOC or odometer. A fan-out replaying the same snapshot
+keeps the first short and lets the second climb — that gap is what a stalled
+cloud looks like from here.
+
+The status values are:
 
 | Value | Meaning |
 | --- | --- |
@@ -229,6 +238,13 @@ while the fallback is actually being polled. The log line names it:
 Watchdog: 51min without fresh vehicle data and the REST fallback's widget is
 behind the state we hold (4min ago) — sending ONE force-upload
 ```
+
+The first such opportunity in a stall is spent on something cheaper: a
+**reconnect** plus a passive query, which costs the car nothing and is what
+re-routes a wedged session. Only if that produces nothing does the next tick
+spend the wake. That ordering comes from the 2026-12-02 capture, where the
+reconnect got a 283-byte stub and a force-upload a minute later got the full
+state — both were needed, but only one of them wakes a car.
 
 ### A scheduled charge that nobody watched, and the SOC that froze (before 0.6.40)
 

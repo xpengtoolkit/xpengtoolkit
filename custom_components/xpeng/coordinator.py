@@ -940,6 +940,27 @@ class XPengDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             datetime.now(timezone.utc) - self.last_energy_data_timestamp
         ).total_seconds() > seconds
 
+    def energy_data_age_seconds(self) -> float | None:
+        """Seconds since the energy values were last *measured* differently.
+
+        Issue #34's reporter asked for exactly this: the boundary between "MQTT
+        delivered a state" and "that state carried a new SOC". The two are
+        deliberately different clocks here - ``last_energy_data_timestamp`` only
+        moves when the charge or odometer values change (a replay of the same
+        snapshot is not freshness, see ``energy_guard.energy_moved``) - so this
+        age is the honest answer to "when was the battery last actually
+        measured?". None means nothing has carried a changed energy value since
+        the integration started, including after a restart.
+        """
+        if self.last_energy_data_timestamp is None:
+            return None
+        return max(
+            0.0,
+            (
+                datetime.now(timezone.utc) - self.last_energy_data_timestamp
+            ).total_seconds(),
+        )
+
     def door_state_age_seconds(self) -> float | None:
         """Seconds since the ``door`` section was last really refreshed.
 

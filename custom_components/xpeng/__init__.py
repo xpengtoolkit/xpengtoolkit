@@ -1736,6 +1736,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         "tick_count": 0,
         "last_escalation": float(saved_watchdog.get("last_escalation") or 0.0),
         "escalations": 0,
+        # When the cloud-stall path last spent a reconnect on the current stall.
+        # Cleared as soon as data flows again, so each stall gets one cheap
+        # reconnect before it is allowed to wake the car. See the tick below.
+        "cloud_stall_reconnect_at": 0.0,
     }
     SILENCE_THRESHOLD = 300  # silence this long with socket up → suspect stuck
     RECONNECT_BACKOFF = 600  # active/charging: the car is awake, reconnects are cheap
@@ -1794,8 +1798,29 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 time.time(),
                 coordinator.last_widget_behind_at,
             )
+            # A wedged session is fixed by re-routing it, which costs the car
+            # nothing; the wake is what costs. So each stall episode gets ONE
+            # reconnect plus a passive query first, and the wake is what a later
+            # tick falls back to. The reporter's capture shows why both are
+            # needed: the reconnect at 13:30:52 got a 283 B stub, and the wake a
+            # minute later got the full state.
+            if stale < ESCALATE_AFTER_SECONDS:
+                # Data is flowing again; the next stall may spend a reconnect.
+                watchdog_state["cloud_stall_reconnect_at"] = 0.0
+            cloud_stall_reconnect = (
+                cloud_stall_escalation
+                and not pending_escalation
+                and not motion_escalation
+                and not watchdog_state["cloud_stall_reconnect_at"]
+                and (time.time() - watchdog_state["last_reconnect"])
+                >= RECONNECT_BACKOFF
+            )
+            if cloud_stall_reconnect:
+                watchdog_state["cloud_stall_reconnect_at"] = time.time()
             escalation_allowed = (
-                pending_escalation or motion_escalation or cloud_stall_escalation
+                pending_escalation
+                or motion_escalation
+                or (cloud_stall_escalation and not cloud_stall_reconnect)
             )
             escalated_now = poll_status.is_escalated(
                 stale,
@@ -1878,7 +1903,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             except Exception:
                 _LOGGER.exception("Watchdog reconnect (disconnected state) failed")
             return
-        if silence < SILENCE_THRESHOLD:
+        if silence < SILENCE_THRESHOLD and not cloud_stall_reconnect:
             # A parked car answers every query with a stub, so `silence` stays
             # small while no data arrives. Skipping the reconnect is right - an
             # awake-but-idle car needs nothing. Skipping the ESCALATION below is
@@ -1890,13 +1915,22 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             # does not clear, and its 12h backoff bounds the cost of being wrong.
             pass
         elif (
-            since_last := time.time() - watchdog_state["last_reconnect"]
-        ) < reconnect_backoff:
+            not cloud_stall_reconnect
+            and (
+                since_last := time.time() - watchdog_state["last_reconnect"]
+            ) < reconnect_backoff
+        ):
             _LOGGER.debug(
                 "Watchdog: %.0fs silent but last reconnect was %.0fs ago — backing off",
                 silence, since_last,
             )
         else:
+            if cloud_stall_reconnect:
+                _LOGGER.info(
+                    "Watchdog: the REST fallback's widget is behind the state we "
+                    "hold (%.0fmin) — reconnecting before spending a wake",
+                    (time.time() - coordinator.last_widget_behind_at) / 60,
+                )
             # A quiet parked car is expected; absence of messages alone does
             # not establish a cloud routing fault. Keep active/unknown states
             # visible at WARNING and leave disconnected recovery above alone.
