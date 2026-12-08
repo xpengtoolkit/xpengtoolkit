@@ -11,7 +11,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .command_execution import async_send_confirmed
+from .command_execution import VehicleCommandRejected, async_send_confirmed
 from .command_policy import GROUP_COMFORT, default_policy
 from .const import DOMAIN
 from .coordinator import XPengDataCoordinator
@@ -47,6 +47,12 @@ _LOGGER = logging.getLogger(__name__)
 #: unterstützt für dieses Fahrzeug"), so that one entity's Off does nothing. Nothing
 #: measured turns the passenger's heating off, so it is left as it is rather than
 #: guessed at - see docs/SEAT_COMMANDS.md.
+#:
+#: That refusal must not cancel a *level* request, though (issue #38). Every level
+#: change sends the off-first reset, and the passenger refuses it, so the level was
+#: never sent and the seat looked dead in Home Assistant while the car was fine. The
+#: reset is a courtesy; its refusal is now logged and skipped, and the level command
+#: goes out.
 SEAT_HEAT_OPTIONS = ["Off", "Heat 1", "Heat 2", "Heat 3"]
 SEAT_HEAT_COMMANDS = {"Off": (0, 1), "Heat 1": (1, 1), "Heat 2": (2, 1), "Heat 3": (3, 1)}
 #: Ventilation has three levels too, measured 2026-10-14: `cmd_type 1, mode 3,
@@ -264,10 +270,28 @@ class XPengSeatSelect(XPengEntity, SelectEntity):
         # to make with a fresh measurement, not a cleanup.
         plan = [0, mode] if mode != 0 else [0]
         for step in plan:
-            await async_send_confirmed(
-                self.hass, self._mqtt_client, self._vin, 30,
-                {"cmd_type": position, "mode": step, "cmd_value": cmd_value},
-            )
+            try:
+                await async_send_confirmed(
+                    self.hass, self._mqtt_client, self._vin, 30,
+                    {"cmd_type": position, "mode": step, "cmd_value": cmd_value},
+                )
+            except VehicleCommandRejected as err:
+                # The off-first step is a reset, not what the owner asked for. A
+                # car that refuses it must still get the requested level: the
+                # front passenger seat of a G6 Facelift answers `mode 0` with
+                # code 8 ("not supported for this vehicle"), and aborting there
+                # meant the level command was never sent at all - the seat
+                # looked dead (issue #38). If the *level* is refused too, that is
+                # a real refusal and it propagates.
+                if step != 0 or len(plan) == 1:
+                    raise
+                _LOGGER.info(
+                    "Seat %s: the car refused the off-first reset (code %s) — "
+                    "sending the requested level anyway",
+                    self._attr_translation_key or self._cmd_type,
+                    getattr(err, "code", "?"),
+                )
+                continue
             if len(plan) > 1 and step == 0:
                 # Back-to-back commands did not both land in one test, so give the car a
                 # moment between the off and the press.

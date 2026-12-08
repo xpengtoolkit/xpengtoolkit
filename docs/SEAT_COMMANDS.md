@@ -70,6 +70,21 @@ inherited from the app's driver/passenger wording. Those constants are head-unit
 IDs, not the MQTT `cmd_type` — the numbers above come from the measurements, not from
 this list.
 
+### A refused `mode 0` must not cancel the level
+
+The front passenger seat refuses `mode 0` with `code 8` on at least one G6
+Facelift (issue #38, 2026-12-08). Because every level change sends an off-first
+reset (see `select.py` for why that order is kept), the refusal used to abort the
+sequence before the requested level was ever sent — so the passenger seat looked
+dead in Home Assistant while the car was fine. From 0.6.55 a refusal of the reset
+is logged and skipped, and the level command still goes out. An explicit `Off` is
+still reported as refused, because there the reset *is* the request.
+
+If the *level* is refused too, that is real: the front seats are `0`/`1` on the
+cars measured, but `cmd_type 2` was once accepted on a G6 with the
+front-passenger field moving 46 s after the send (see the table above). That is
+the next candidate to measure, not to guess with.
+
 ## 3. Evidence
 
 The car does not answer immediately, so each row below is a send paired with the

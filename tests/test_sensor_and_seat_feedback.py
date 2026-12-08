@@ -5,6 +5,7 @@ import ast
 import asyncio
 from collections import deque
 import importlib.util
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -26,10 +27,19 @@ class HAError(Exception):
         self.translation_key = kwargs.get("translation_key")
         super().__init__(self.translation_key)
 
+
+class Refused(HAError):
+    """Stand-in for command_execution.VehicleCommandRejected (car said no)."""
+
+    def __init__(self, code=8, **kwargs):
+        super().__init__(**kwargs)
+        self.code = code
+
 def load_class(name, filename, **namespace):
     tree = ast.parse((COMP / filename).read_text(encoding="utf-8"))
     node = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == name)
     ns = dict(XPengEntity=Entity, SensorEntity=object, SelectEntity=object,
+              _LOGGER=logging.getLogger("test.select"),
               SensorDeviceClass=SimpleNamespace(ENUM="enum"),
               EntityCategory=SimpleNamespace(DIAGNOSTIC="diagnostic"),
               GROUP_COMFORT="comfort", DOMAIN="xpeng", asyncio=asyncio,
@@ -67,7 +77,11 @@ class SeatPublication(unittest.IsolatedAsyncioTestCase):
                 raise result
             if not result:
                 raise HAError(translation_key="command_not_sent")
-        cls = load_class("XPengSeatSelect", "select.py", async_send_confirmed=confirmed)
+        cls = load_class(
+            "XPengSeatSelect", "select.py",
+            async_send_confirmed=confirmed,
+            VehicleCommandRejected=Refused,
+        )
         entity = cls(SimpleNamespace(vehicle_type_code=model), SimpleNamespace(send_command=send),
                      "driver_seat_heat_select", "mdi:car-seat-heater",
                      position, "seat", ["Off", "Heat 3"], {"Off": (0, 1), "Heat 3": (3, 1)})
@@ -119,14 +133,32 @@ class SeatPublication(unittest.IsolatedAsyncioTestCase):
                 await seat.async_select_option("Heat 3")
         self.assertEqual([c[2]["mode"] for c in calls], [0, 3])
 
-    async def test_vehicle_refusal_stops_before_the_requested_level(self):
-        seat, calls = self.seat([HAError(translation_key="command_rejected")])
+    async def test_a_refused_off_first_reset_still_sends_the_requested_level(self):
+        """Issue #38: a G6 FL's front passenger refuses `mode 0` with code 8.
+
+        The reset is a courtesy, not the request. Aborting on its refusal left
+        the seat looking dead, because the level command was never sent at all.
+        """
+        seat, calls = self.seat([Refused(code=8), True], position=0)
         with patch.object(asyncio, "sleep", new_callable=AsyncMock) as sleep:
-            with self.assertRaises(HAError) as raised:
-                await seat.async_select_option("Heat 3")
-        self.assertEqual(raised.exception.translation_key, "command_rejected")
-        self.assertEqual(len(calls), 1)
+            await seat.async_select_option("Heat 3")
+        self.assertEqual([c[2]["mode"] for c in calls], [0, 3])
         sleep.assert_not_awaited()
+
+    async def test_a_refused_level_is_still_reported(self):
+        """If the level itself is refused, the feature really is unsupported."""
+        seat, calls = self.seat([True, Refused(code=8)], position=0)
+        with patch.object(asyncio, "sleep", new_callable=AsyncMock):
+            with self.assertRaises(Refused):
+                await seat.async_select_option("Heat 3")
+        self.assertEqual([c[2]["mode"] for c in calls], [0, 3])
+
+    async def test_an_explicit_off_is_a_request_and_reports_its_refusal(self):
+        """`Off` is not a reset - refusing it must reach the caller."""
+        seat, calls = self.seat([Refused(code=8)], position=0)
+        with self.assertRaises(Refused):
+            await seat.async_select_option("Off")
+        self.assertEqual(len(calls), 1)
 
     async def test_timeout_on_requested_level_is_not_reported_as_success(self):
         seat, calls = self.seat([True, HAError(translation_key="command_not_confirmed")])
