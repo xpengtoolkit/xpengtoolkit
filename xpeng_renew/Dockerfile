@@ -2,13 +2,15 @@
 # guardian_token.mjs needs both - and a python3. cryptography is the login
 # code's only third-party import, so the image stays close to the solver
 # add-on's.
-FROM mcr.microsoft.com/playwright:v1.49.1-jammy
+# Pinned by digest (the multi-arch list behind the tag on 2026-12-09), so a
+# re-pushed tag cannot change what an HAOS host builds.
+FROM mcr.microsoft.com/playwright:v1.49.1-jammy@sha256:019b822658965bf5f6d509472802797554360f2940e677b2afb0f17748d0d0e3
 
 WORKDIR /app
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends python3-pip \
- && pip3 install --no-cache-dir cryptography \
+ && pip3 install --no-cache-dir cryptography==50.0.2 \
  && rm -rf /var/lib/apt/lists/*
 
 # guardian_token.mjs runs NetEase's Guardian SDK in a real browser, so it needs
@@ -21,8 +23,8 @@ RUN apt-get update \
 #
 # Keep this version equal to the base image tag above: the client library and
 # the browser build have to match.
-COPY package.json ./
-RUN npm install --omit=dev --no-audit --no-fund
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
 
 COPY run.sh renew_server.py ./
 COPY vendor/ ./vendor/

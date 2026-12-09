@@ -1,5 +1,5 @@
 name: XPENG credential renewal
-version: "0.1.23"
+version: "0.1.24"
 slug: xpeng_renew
 description: >-
   Renews XPENG credentials unattended. Solves the login slider through the solver
@@ -70,6 +70,10 @@ options:
   # the integration did before this option existed. Change it later under the
   # integration's Configure screen.
   command_mode: safe_plus
+  # Whether the integration may wake the car to refresh data, set with
+  # command_mode when this app creates the entry. Turn it off for a
+  # read_only install that should never wake the car.
+  allow_wake: true
 schema:
   email: email
   password: password
@@ -84,3 +88,4 @@ schema:
   pair_dir: str
   entry_id: str?
   command_mode: list(read_only|safe|safe_plus|charging|full)
+  allow_wake: bool?

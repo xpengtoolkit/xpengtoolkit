@@ -243,7 +243,10 @@ def main() -> int:
     # Deliberately not required: the tool asks for it when it is missing. That keeps
     # a password out of the documentation's example commands and out of shell
     # history, which is where a --password '...' argument ends up.
-    ap.add_argument("--password", default="")
+    # XPENG_PASSWORD is how the renewal add-on passes it: an argument shows in
+    # every process listing. Popped so the browser helpers started later do not
+    # inherit it.
+    ap.add_argument("--password", default=os.environ.pop("XPENG_PASSWORD", ""))
     ap.add_argument("--save", action="store_true",
                     help="write xpeng_tokens.json + xpeng_tenant.json "
                          "(where: see --out-dir)")

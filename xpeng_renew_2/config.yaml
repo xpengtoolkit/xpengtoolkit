@@ -12,7 +12,7 @@
 # tests/test_addon_slots.py keeps version, options and schema in step with
 # xpeng_renew/config.yaml.
 name: XPENG credential renewal (2nd car)
-version: "0.1.23"
+version: "0.1.24"
 slug: xpeng_renew_2
 description: >-
   A second instance of XPENG credential renewal, for a second car on its own XPENG
@@ -58,6 +58,7 @@ options:
   # car's entry. Set it only for a renamed entry.
   entry_id: ""
   command_mode: safe_plus
+  allow_wake: true
 schema:
   email: email
   password: password
@@ -72,3 +73,4 @@ schema:
   pair_dir: str
   entry_id: str?
   command_mode: list(read_only|safe|safe_plus|charging|full)
+  allow_wake: bool?
