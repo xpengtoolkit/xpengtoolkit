@@ -126,21 +126,23 @@ except ImportError:  # loaded as a top-level module (tests/ and tools/ do this)
     try:
         from xpeng_errors import LoginExpiredError, is_token_expired_response
     except ImportError:  # pragma: no cover - last-resort shim
-        class LoginExpiredError(Exception):  # type: ignore[no-redef]
-            def __init__(self, code: int = 0, message: str = "") -> None:
-                super().__init__(f"login expired (code {code})")
-                self.code = code
-                self.message = message
+        # Load the sibling module by path instead of re-declaring its codes: the
+        # hand-kept copy that used to live here lagged the real set once and cost
+        # a probe its ability to see 12010202, the answer /sso/app/v3/token/refresh
+        # gives for a retired session.
+        import importlib.util as _importlib_util
+        import pathlib as _pathlib
 
-        def is_token_expired_response(data: object) -> bool:  # type: ignore[misc]
-            # Kept in step with xpeng_errors.TOKEN_EXPIRED_CODES by hand: this
-            # shim only exists for callers that cannot import that module at
-            # all (tools/ and tests/ loading this file by path). It lagged once
-            # and cost a probe its ability to see 12010202, the answer
-            # /sso/app/v3/token/refresh gives for a retired session.
-            return isinstance(data, dict) and data.get("code") in (
-                12010101, 12010104, 12010202,
-            )
+        _spec = _importlib_util.spec_from_file_location(
+            "_xpeng_errors_by_path",
+            _pathlib.Path(__file__).with_name("xpeng_errors.py"),
+        )
+        if not (_spec and _spec.loader):  # pragma: no cover - broken install
+            raise ImportError("cannot load xpeng_errors.py next to xpeng_api.py")
+        _xpeng_errors = _importlib_util.module_from_spec(_spec)
+        _spec.loader.exec_module(_xpeng_errors)
+        LoginExpiredError = _xpeng_errors.LoginExpiredError
+        is_token_expired_response = _xpeng_errors.is_token_expired_response
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -342,24 +344,144 @@ def strip_pkcs7(data: bytes, block_size: int = 16) -> bytes:
     return data
 
 
+#: AES key sizes the auth envelope can use; the bootstrap provides AES-128 today.
+_KEY_LENGTHS = (16, 24, 32)
+
+#: The protocol caps the key set at 256 entries (the auth envelope writes the
+#: key index into one byte).
+_MAX_KEYS = 256
+
+_LEGACY_KEY_ENTRY = re.compile(r"^\s*(\d+):(\{.*\})\s*$", re.DOTALL)
+
+
+def _parse_foundation_keys(text: str) -> list[str] | None:
+    """The `foundation-dictionary` form, or None when `text` is not JSON.
+
+    A JSON object whose values are *strings*, each one itself JSON holding
+    ``{"key": base64}``. Order is the object's order.
+    """
+    try:
+        payload = json.loads(text)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(payload, dict) or not payload:
+        return None
+    keys: list[str] = []
+    for value in payload.values():
+        if not isinstance(value, str):
+            raise ValueError("TEE key set: foundation entry is not a string")
+        try:
+            entry = json.loads(value)
+        except (ValueError, TypeError):
+            raise ValueError("TEE key set: foundation entry is not JSON") from None
+        if not isinstance(entry, dict) or not isinstance(entry.get("key"), str):
+            raise ValueError("TEE key set: foundation entry has no key")
+        keys.append(entry["key"])
+    return keys
+
+
+def _parse_legacy_keys(text: str) -> list[str]:
+    """The `legacy-indexed` form: ``{0:{...},1:{...}}``.
+
+    Not valid JSON — the keys are bare numbers — so it is split on the numeric
+    markers. Sorted by that number, which is the order the native client indexes
+    the pool with.
+    """
+    if not (text.startswith("{0:") and text.endswith("}")):
+        raise ValueError(
+            "TEE key set is neither a JSON map nor the indexed {0:...} form"
+        )
+    entries: list[tuple[int, str]] = []
+    for part in re.split(r",(?=\s*\d+:\{)", text[1:-1]):
+        match = _LEGACY_KEY_ENTRY.match(part)
+        if not match:
+            raise ValueError(f"TEE key set: unparsable entry {part[:40]!r}")
+        try:
+            entry = json.loads(match.group(2))
+        except (ValueError, TypeError):
+            raise ValueError("TEE key set: entry is not JSON") from None
+        if not isinstance(entry, dict) or not isinstance(entry.get("key"), str):
+            raise ValueError("TEE key set: entry has no key")
+        entries.append((int(match.group(1)), entry["key"]))
+    entries.sort(key=lambda item: item[0])
+    return [key for _, key in entries]
+
+
+def parse_provisioned_keys(text: str) -> tuple[list[bytes], str]:
+    """Parse the decrypted ``secreteKey`` plaintext into ordered key material.
+
+    The auth envelope addresses a key by its position in this list, so order is
+    part of the contract. Two serialisations are accepted because the native
+    client accepts both (``ProtocolCrypto.parseBootstrapKeys``):
+
+    * ``foundation-dictionary`` — ``{"0":"{\"index\":0,\"key\":\"...\"}", ...}``
+    * ``legacy-indexed`` — ``{0:{"index":0,"key":"..."},1:{...}}``
+
+    The count is not fixed. The native client takes 1-256 keys; requiring exactly
+    the ten this client happens to receive turned a wider pool into a misleading
+    "expected 10 keys" parse failure.
+    """
+    cleaned = (text or "").replace("\t", "").strip()
+    if not cleaned:
+        raise ValueError("TEE key set is empty")
+
+    keys = _parse_foundation_keys(cleaned)
+    key_format = "foundation-dictionary"
+    if keys is None:
+        keys = _parse_legacy_keys(cleaned)
+        key_format = "legacy-indexed"
+
+    if len(keys) > _MAX_KEYS:
+        raise ValueError(
+            f"TEE key set has {len(keys)} keys; the protocol allows at most {_MAX_KEYS}"
+        )
+
+    decoded: list[bytes] = []
+    for position, encoded in enumerate(keys):
+        raw = b64decode_padded(encoded)
+        if len(raw) not in _KEY_LENGTHS:
+            raise ValueError(
+                f"TEE key set: entry {position} is {len(raw)} bytes, "
+                "which is not an AES key size"
+            )
+        decoded.append(raw)
+    return decoded, key_format
+
+
 def decrypt_secrete_key(
     secrete_key_b64: str, device_id: str
 ) -> dict[int, bytes]:
+    """Unwrap the bootstrap ``secreteKey`` and return the key pool by position.
+
+    The wrapping key is ``MD5(deviceId)`` — client-chosen, so this is obfuscation
+    rather than protection, and it is why a wrong or changed device id shows up
+    as an undecryptable key set.
+    """
+    if not (device_id or "").strip():
+        raise ValueError("device id is required to unwrap the TEE key set")
+    try:
+        ct = b64decode_padded(secrete_key_b64 or "")
+    except (ValueError, TypeError):
+        raise ValueError("TEE key set ciphertext is not base64") from None
+    if not ct or len(ct) % 16:
+        raise ValueError(
+            f"TEE key set ciphertext is {len(ct)} bytes, not AES-ECB block aligned"
+        )
     key = hashlib.md5(device_id.encode("utf-8")).digest()
-    ct = b64decode_padded(secrete_key_b64)
     cipher = Cipher(algorithms.AES(key), modes.ECB(), backend=default_backend())
     decryptor = cipher.decryptor()
-    pt = decryptor.update(ct) + decryptor.finalize()
-    text = strip_pkcs7(pt).decode("utf-8")
-    pool: dict[int, bytes] = {}
-    for match in re.finditer(r'(\d+):\{"index":\d+,"key":"([^"]+)"\}', text):
-        pool[int(match.group(1))] = b64decode_padded(match.group(2))
-    if len(pool) != 10:
+    plaintext = strip_pkcs7(decryptor.update(ct) + decryptor.finalize())
+    try:
+        text = plaintext.decode("utf-8")
+    except UnicodeDecodeError:
         raise ValueError(
-            f"expected 10 keys in secreteKey plaintext, got {len(pool)}: "
-            f"{text[:120]!r}"
-        )
-    return pool
+            "TEE key set did not decrypt to text: the device id that wrapped it "
+            "does not match this client's"
+        ) from None
+
+    keys, key_format = parse_provisioned_keys(text)
+    _LOGGER.debug("TEE key set: %d keys (%s)", len(keys), key_format)
+    return dict(enumerate(keys))
 
 
 def build_authorization(
@@ -1275,6 +1397,20 @@ def fetch_tenant(
 
     parsed = json.loads(resp.get("body", "{}"))
     data = parsed.get("data") or {}
+    if data.get("ct"):
+        # The native client refuses this shape too ("OQS bootstrap is
+        # unsupported"). XPENG would be moving the key bootstrap to the
+        # post-quantum envelope, which this client cannot read; say so instead of
+        # failing later with a KeyError or an "empty key set".
+        raise ValueError(
+            "XPENG answered with the OQS/post-quantum key bootstrap ('ct' instead "
+            "of 'secreteKey'); this client only implements the AES-ECB bootstrap "
+            "and needs updating"
+        )
+    if not data.get("teeId") or not data.get("secreteKey"):
+        raise ValueError(
+            f"tenant response has no teeId/secreteKey (keys: {sorted(data)})"
+        )
     tee_id = data["teeId"]
     secrete_key = data["secreteKey"]
     tenant_version = int(data.get("version", version))

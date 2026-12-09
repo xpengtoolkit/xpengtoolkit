@@ -57,6 +57,47 @@ class TestExpiryCodes(unittest.TestCase):
         self.assertIn(12010202, errors.TOKEN_EXPIRED_CODES)
 
 
+class TestCodeClasses(unittest.TestCase):
+    """The ranges come from the native iOS client, not from trial and error.
+
+    Decompiled in the `xpeng-direct` analysis (DirectService.refreshCode /
+    rejectInvalidSession): the app classifies whole ranges, so a code this client
+    has never observed still has a documented meaning. Knowing three codes by
+    hand left every other member of the class looking like a malformed response.
+    """
+
+    def test_the_whole_refresh_range_is_recognised(self):
+        for code in range(12010101, 12010107):
+            with self.subTest(code=code):
+                self.assertIn(code, errors.TOKEN_EXPIRED_CODES)
+
+    def test_the_whole_session_expiry_range_is_recognised(self):
+        for code in list(range(12010201, 12010208)) + [12001101]:
+            with self.subTest(code=code):
+                self.assertIn(code, errors.TOKEN_EXPIRED_CODES)
+
+    def test_reprovisioning_counts_as_login_again(self):
+        """12110009 means the TEE key set must be re-provisioned.
+
+        A full re-login re-runs `teeIndiv4OverseaApp`, so the reauth flow is the
+        right remedy; the message should say why.
+        """
+        self.assertIn(12110009, errors.TOKEN_EXPIRED_CODES)
+        self.assertIn("provisioned again", str(errors.LoginExpiredError(12110009)))
+
+    def test_captcha_and_risk_session_codes_are_not_expiry(self):
+        """Both need a different remedy; a re-login loop would never end.
+
+        0xB7B7AA/12040101 mean the sign-in needs the captcha; 12051102/12051103/
+        0xB7B7A7/12040104 mean the risk session (XP-Xid) is stale and the native
+        client retries with the same token.
+        """
+        for code in (0xB7B7AA, 12040101, 12051102, 12051103, 0xB7B7A7, 12040104):
+            with self.subTest(code=code):
+                self.assertNotIn(code, errors.TOKEN_EXPIRED_CODES)
+                self.assertFalse(errors.is_token_expired_response({"code": code}))
+
+
 class TestIsTokenExpiredResponse(unittest.TestCase):
     def test_recognises_the_expiry_payload(self):
         """The exact shape the API returned, from the log."""

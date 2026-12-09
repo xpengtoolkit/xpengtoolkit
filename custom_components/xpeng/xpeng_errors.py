@@ -15,8 +15,33 @@ code is the whole fix, so the code lives in one place and both callers use it.
 
 from __future__ import annotations
 
-TOKEN_EXPIRED_CODES: frozenset[int] = frozenset({12010101, 12010104, 12010202})
+#: The access token aged out but the session behind it is still alive: a refresh
+#: is worth one attempt. The native iOS client treats the whole range as one class
+#: (`DirectService.refreshCode`), so the range is used rather than the codes this
+#: client has happened to observe.
+TOKEN_REFRESH_CODES: frozenset[int] = frozenset(range(12010101, 12010107))
+
+#: The session is gone and only a fresh login helps (`DirectService.rejectInvalidSession`).
+SESSION_EXPIRED_CODES: frozenset[int] = frozenset({*range(12010201, 12010208), 12001101})
+
+#: The TEE key set must be provisioned again (native: "session must be provisioned
+#: again"). Our equivalent is a full re-login, which re-runs teeIndiv4OverseaApp,
+#: so it belongs in the "log in again" class.
+REPROVISION_CODES: frozenset[int] = frozenset({12110009})
+
+TOKEN_EXPIRED_CODES: frozenset[int] = (
+    TOKEN_REFRESH_CODES | SESSION_EXPIRED_CODES | REPROVISION_CODES
+)
 """XPENG error codes meaning "log in again".
+
+Deliberately excluded, because a re-login is the wrong remedy for both:
+
+* ``0xB7B7AA`` / ``12040101`` — the sign-in needs human verification (the Yidun
+  captcha). Treated as an expiry, reauth would retry the password without ever
+  showing the captcha and loop.
+* ``12051102`` / ``12051103`` / ``0xB7B7A7`` / ``12040104`` — the risk session
+  (``XP-Xid``) is stale. The native client clears the Xid and retries with the
+  same token.
 
 12010101 is the observed one ("Login status expired. Please log in again");
 12010104 is treated identically by the REST path and has been since before this
@@ -61,6 +86,8 @@ class LoginExpiredError(Exception):
     """
 
     def __init__(self, code: int, message: str = "") -> None:
+        if not message and code in REPROVISION_CODES:
+            message = "the TEE key set must be provisioned again"
         detail = f": {message}" if message else ""
         super().__init__(f"login expired (code {code}){detail}")
         self.code = code
