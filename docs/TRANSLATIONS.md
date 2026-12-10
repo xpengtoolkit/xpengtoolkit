@@ -11,6 +11,7 @@ The integration's Home Assistant UI strings ship in several European languages:
 | Danish | `translations/da.json` | `da` |
 | Swedish | `translations/sv.json` | `sv` |
 | French | `translations/fr.json` | `fr` |
+| Slovak | `translations/sk.json` | `sk` |
 
 `strings.json` is the reviewed copy of the English strings; `translations/en.json`
 is the copy Home Assistant actually reads. A test keeps them identical, so edit
