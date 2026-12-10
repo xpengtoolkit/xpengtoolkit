@@ -148,15 +148,15 @@ class XPengEntity(CoordinatorEntity[XPengDataCoordinator]):
             or (info.model_family if info is not None else None)
             or "XPENG"
         )
-        device = DeviceInfo(
-            identifiers={(DOMAIN, self._vin)},
-            name=f"XPENG {self._vin[-6:]}",
-            manufacturer="XPENG",
-            model=model,
-        )
+        kwargs: dict[str, Any] = {
+            "identifiers": {(DOMAIN, self._vin)},
+            "name": f"XPENG {self._vin[-6:]}",
+            "manufacturer": "XPENG",
+            "model": model,
+        }
         if info is not None and info.model_family:
-            device["model_id"] = info.model_family
-        return device
+            kwargs["model_id"] = info.model_family
+        return DeviceInfo(**kwargs)
 
     def _get_nested_value(self, path: str) -> Any:
         """Get a nested value from coordinator data using dot notation.

@@ -19,11 +19,12 @@ from .command_policy import (
     GROUP_FIRMWARE,
     GROUP_LIGHTS,
     GROUP_POWER,
+    GROUP_QUERIES,
     GROUP_SECURING,
     default_policy,
 )
 from .const import DOMAIN
-from .command_execution import async_send_confirmed
+from .command_execution import VehicleCommandRejected, async_send_confirmed
 from .climate_commands import send_climate
 from .climate_modes import CLIMATE_MODES, mode_payload, mode_state
 from .vehicle_capabilities import from_coordinator
@@ -538,11 +539,32 @@ class XPengChargingSwitch(XPengEntity, SwitchEntity):
             ) if charge else None,
         }
 
+    async def _async_refresh_charging_state(self) -> None:
+        """Request a passive state refresh so charging telemetry catches up."""
+        send_fn = getattr(self._mqtt_client, "send_command", None)
+        if not callable(send_fn):
+            return
+        policy = getattr(self.coordinator, "command_policy", None)
+        if policy is not None and not policy.allows(GROUP_QUERIES):
+            return
+        try:
+            await self.hass.async_add_executor_job(
+                send_fn, self._vin, 19, {}, 4
+            )
+        except Exception:  # pragma: no cover - refresh must never mask command result
+            _LOGGER.debug("Passive refresh after charging command failed", exc_info=True)
+
     async def _async_set_charging(self, value: int) -> None:
-        await async_send_confirmed(
-            self.hass, self._mqtt_client, self._vin, 4,
-            {"cmd_type": 1, "cmd_value": value},
-        )
+        try:
+            await async_send_confirmed(
+                self.hass, self._mqtt_client, self._vin, 4,
+                {"cmd_type": 1, "cmd_value": value},
+            )
+        except VehicleCommandRejected as err:
+            if err.code == 10401:
+                await self._async_refresh_charging_state()
+            raise
+        await self._async_refresh_charging_state()
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         self._guard()
