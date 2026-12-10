@@ -280,6 +280,10 @@ class XPengMQTTClient:
         # "trust every frame as it arrives".
         self._instant_sanitizer: Callable[[Any, Any], Any] | None = None
         self._auth_failure_callback: Callable[[], None] | None = None
+        # Called (from the paho thread) whenever the broker has just shown that
+        # the credential in hand works: a CONNACK success, and the end of a
+        # session that was live and was not refused. See set_session_ok_callback.
+        self._session_ok_callback: Callable[[], None] | None = None
         self._listener_callback: Callable[[str, str], None] | None = None
         # Raw-frame sink for the capture recorder. Called with bytes, before any
         # decoding, because the whole point is to keep the bytes bytes.
@@ -476,6 +480,27 @@ class XPengMQTTClient:
         """Set callback invoked when MQTT broker rejects our credentials."""
         self._auth_failure_callback = callback
 
+    def set_session_ok_callback(self, callback: Callable[[], None] | None) -> None:
+        """Set callback invoked when the broker has just accepted our credential.
+
+        Mint-on-demand means a healthy install mints rarely, so the mint timestamp
+        alone goes stale minutes after every connect. The broker accepting the
+        CONNECT - and a live session ending without a refusal (keep-alive
+        timeout, network drop, broker restart) - is the same evidence a mint is:
+        the credential in hand works. Without it the credentials-valid sensor
+        reads "no successful refresh" during every ordinary reconnect.
+        """
+        self._session_ok_callback = callback
+
+    def _notify_session_ok(self) -> None:
+        callback = self._session_ok_callback
+        if callback is None:
+            return
+        try:
+            callback()
+        except Exception:  # pragma: no cover - a diagnostic must never break MQTT
+            _LOGGER.debug("session-ok callback raised", exc_info=True)
+
     def set_listener_callback(
         self, callback: Callable[[str, str], None]
     ) -> None:
@@ -628,7 +653,14 @@ class XPengMQTTClient:
         port = int(port_str)
 
         self._client = client
-        client.connect(host, port, keepalive=60)
+        # connect_async + loop_start, not connect(): a synchronous connect()
+        # raises on the first failure (e.g. DNS "[Errno -3] Try again" right
+        # after a Home Assistant restart, before the network is up) BEFORE
+        # loop_start() runs, so paho never retries and the integration sits
+        # disconnected until the silence watchdog's next pass (~30 min).
+        # loop_start() runs loop_forever(retry_first_connection=True), so the
+        # first connect is retried with the reconnect_delay_set() backoff.
+        client.connect_async(host, port, keepalive=60)
         client.loop_start()
 
         # Wait up to 10s for connection
@@ -1050,6 +1082,7 @@ class XPengMQTTClient:
             self._last_msg_ts = time.time()
             self._settle_refusals = 0
             self._cancel_settle_retry()
+            self._notify_session_ok()
             client.subscribe(self.recv_topic, qos=1)
             # V2 protocol — log payloads via the listener path so we can
             # characterise their shape before deciding how to parse them.
@@ -1134,7 +1167,14 @@ class XPengMQTTClient:
         properties: Any = None,
     ) -> None:
         """Handle disconnection. Paho will auto-reconnect."""
+        was_connected = self._connected
         self._connected = False
+        if was_connected:
+            # The session was accepted and has now ended without a refusal: the
+            # credential still worked up to this moment. Stamping it keeps the
+            # credentials-valid sensor on through the ordinary reconnect that
+            # follows (30-90 s), instead of reporting a credential problem.
+            self._notify_session_ok()
         self._subscription_mids.clear()
         rc_str = str(rc) if rc is not None else "None"
         if rc_str in ("Normal disconnection", "0"):
