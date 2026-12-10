@@ -1,0 +1,800 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Pripojiť vozidlo XPENG",
+        "description": "Použi SAMOSTATNÝ účet XPENG, ku ktorému bolo auto nazdieľané – NIE svoj hlavný účet. XPENG povoľuje iba jednu aktívnu reláciu na účet, takže prihlásenie týmto účtom by opakovane odhlasovalo aplikáciu v telefóne.\n\nVäčšina účtov vyžaduje posuvnú captchu XPENG, ktorú táto obrazovka nedokáže zobraziť, preto je metóda \"Import tokens from the onboarding tool\" postup, ktorý vždy prejde.",
+        "data": {
+          "auth_method": "Spôsob prihlásenia"
+        },
+        "data_description": {
+          "auth_method": "Import tokenov je spoľahlivá voľba – pozri vyššie. Nasledujúca obrazovka si vypýta VIN iba vtedy, ak ho zvolený spôsob vyžaduje."
+        }
+      },
+      "email_code": {
+        "title": "Overenie e-mailu",
+        "description": "Overovací kód bol odoslaný na {email}. Zadaj kód nižšie.",
+        "data": {
+          "email_code": "Overovací kód",
+          "usable_battery_kwh": "Využiteľná kapacita batérie (kWh)",
+          "command_mode": "Oprávnenia príkazov",
+          "allow_wake": "Povoliť integrácii prebúdzať vozidlo"
+        },
+        "data_description": {
+          "email_code": "6-miestny kód odoslaný na tvoj e-mail",
+          "usable_battery_kwh": "Nastav podľa batérie tvojho vozidla a hodnoty, pod ktorou sa uvádza. VIN určuje iba modelovú radu, takže sa to nedá určiť automaticky. Využiteľné kWh: G6 66.0 = 65.3 | G6 68.5 = 67.8 | G6 80.8 = 80.0 | G6 87.5 (MY24 NMC) = 87.5 | G9 78.2 = 75.8 | G9 79.0 = 78.2 | G9 93.1 (LFP, od MY25) = 92.2 | G9 98.0 (NMC, MY23-24) = 93.1. Používa sa len na odhad spotreby pri parkovaní.",
+          "command_mode": "Predvolené pre novú inštaláciu je Safe Plus: stav, klimatizácia, svetlá, zamknutie a nabíjanie; odomknutie, kufor, okná, OTA a surové príkazy zostávajú vypnuté. Read only a Safe sú užšie; Full access zahŕňa aj odomknutie. Custom je dostupné v nastaveniach (Configure).",
+          "allow_wake": "Prebudenie spiaceho vozidla spotrebuje trochu 12V batérie a používa sa len na získanie čerstvého úplného stavu. Dopyty počas nabíjania a jazdy tým nie sú ovplyvnené."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Opätovné overenie XPENG",
+        "description": "Platnosť prihlasovacích tokenov XPENG vypršala. Overovací kód bol odoslaný na {email}.",
+        "data": {
+          "email_code": "Overovací kód"
+        },
+        "data_description": {
+          "email_code": "6-miestny kód odoslaný na tvoj e-mail"
+        }
+      },
+      "reconfigure": {
+        "title": "Aktualizovať prihlasovacie údaje XPENG",
+        "description": "Manuálne aktualizuj MQTT prihlasovacie údaje. Pred pripojením zatvor aplikáciu XPENG v telefóne.",
+        "data": {
+          "client_id": "MQTT Client ID",
+          "password": "MQTT heslo",
+          "server": "MQTT server (host:port)"
+        }
+      },
+      "google": {
+        "title": "Prihlásiť sa cez Google",
+        "description": "Prihlás sa cez Google na obnovenie prihlasovacích údajov XPENG.\n\n**Táto cesta nie je bez captchy.** XPENG po prihlásení cez Google zobrazí rovnakú posuvnú captchu, ktorú nie je možné vyriešiť priamo v Home Assistante. Ak prihlásenie zlyhá na chybe captchy, spusti radšej tools/onboard_email_login.py a použi metódu \"Import tokens from the onboarding tool\".\n\n**Ak prehliadač nedokáže odovzdať spätné volanie** (na Macu s nainštalovanou aplikáciou XPENG odkaz otvorí aplikáciu; bez nej Google presmeruje na domovskú stránku a kód sa stratí), spusti radšej pomocný nástroj:\n\n`swift tools/oauth_capture.swift`\n\nOtvorí systémové okno prihlásenia, zachytí spätné volanie a vypíše `VERIFIER:` a `CALLBACK:`. URL spätného volania vlož nižšie a verifier do druhého poľa.\n\n**Inak** otvor tento odkaz, prihlás sa a potom sem vlož URL presmerovania:\n\n{url}",
+        "data": {
+          "redirect_url": "Sem vlož URL presmerovania",
+          "code_verifier": "PKCE verifier (z tools/oauth_capture.swift)",
+          "vin": "Identifikačné číslo vozidla (VIN)",
+          "usable_battery_kwh": "Využiteľná kapacita batérie (kWh)",
+          "command_mode": "Oprávnenia príkazov",
+          "allow_wake": "Povoliť integrácii prebúdzať vozidlo"
+        },
+        "data_description": {
+          "redirect_url": "Úplná URL spätného volania alebo samotný kód",
+          "code_verifier": "Ponechaj prázdne, ak si spätné volanie nezachytil cez systémový pomocný nástroj",
+          "vin": "17-znakové VIN tvojho vozidla – určuje ID entít tohto záznamu.",
+          "usable_battery_kwh": "Nastav podľa batérie tvojho vozidla a hodnoty, pod ktorou sa uvádza. VIN určuje iba modelovú radu, takže sa to nedá určiť automaticky. Využiteľné kWh: G6 66.0 = 65.3 | G6 68.5 = 67.8 | G6 80.8 = 80.0 | G6 87.5 (MY24 NMC) = 87.5 | G9 78.2 = 75.8 | G9 79.0 = 78.2 | G9 93.1 (LFP, od MY25) = 92.2 | G9 98.0 (NMC, MY23-24) = 93.1. Používa sa len na odhad spotreby pri parkovaní.",
+          "command_mode": "Predvolené pre novú inštaláciu je Safe Plus: stav, klimatizácia, svetlá, zamknutie a nabíjanie; odomknutie, kufor, okná, OTA a surové príkazy zostávajú vypnuté. Read only a Safe sú užšie; Full access zahŕňa aj odomknutie. Custom je dostupné v nastaveniach (Configure).",
+          "allow_wake": "Prebudenie spiaceho vozidla spotrebuje trochu 12V batérie a používa sa len na získanie čerstvého úplného stavu. Dopyty počas nabíjania a jazdy tým nie sú ovplyvnené."
+        }
+      },
+      "email_password": {
+        "title": "Prihlásenie e-mailom",
+        "description": "Použi SAMOSTATNÝ účet XPENG, ku ktorému bolo auto nazdieľané – NEPOUŽÍVAJ svoj hlavný účet. Prihlásenie tu vytvorí druhého klienta na tom istom účte a XPENG povoľuje iba jednu aktívnu reláciu, takže aplikácia v telefóne sa bude opakovane odhlasovať. Vytvor si nový účet XPENG, nazdieľaj k nemu auto z hlavného účtu v aplikácii a prihlás sa tu tým novým účtom.\n\nXPENG väčšinu účtov chráni posuvnou captchou, ktorú dokáže vyriešiť iba človek jej potiahnutím v skutočnom prehliadači – Home Assistant to nedokáže. Ak toto prihlásenie zlyhá kvôli captche, skonči tu: spusti tools/onboard_email_login.py na počítači s prehliadačom a použi metódu \"Import tokens from the onboarding tool\".",
+        "data": {
+          "xpeng_email": "E-mailová adresa",
+          "xpeng_password": "Heslo",
+          "vin": "Identifikačné číslo vozidla (VIN)"
+        },
+        "data_description": {
+          "xpeng_email": "E-mailová adresa tvojho XPENG účtu",
+          "xpeng_password": "Heslo k tvojmu XPENG účtu",
+          "vin": "17-znakové VIN tvojho vozidla. Určuje ID entít tohto záznamu, takže nesprávne VIN vytvorí druhú sadu entít, ktorá nikam nevedie."
+        }
+      },
+      "import_tokens": {
+        "title": "Import prihlasovacích tokenov",
+        "description": "Oba súbory musia pochádzať z TOHO ISTÉHO spustenia prihlasovacieho nástroja: tenant obsahuje deviceId, na ktoré sú tokeny zapečatené, takže dvojica z rôznych spustení bude odmietnutá.\n\nNa počítači s prehliadačom: `pip install cryptography`, extrahuj mTLS certifikáty z APK (krok 2), potom spusti `python3 tools/onboard_email_login.py --email YOU@example.com --save --mqtt` – nástroj si vypýta heslo a vyžiada jedno potiahnutie posuvníka. Alebo nechaj obnovovaciu aplikáciu vygenerovať dvojicu pomocou riešiča, čo nevyžaduje žiadny desktop.\n\nVlož obsah oboch súborov nižšie, alebo zadaj ich cesty, ak už sú na tomto hostiteľovi.\n\n{pair_search}",
+        "data": {
+          "tokens_json": "Obsah xpeng_tokens.json",
+          "tokens_path": "Cesta k xpeng_tokens.json (namiesto vloženia)",
+          "tenant_json": "Obsah xpeng_tenant.json",
+          "tenant_path": "Cesta k xpeng_tenant.json (namiesto vloženia)",
+          "vin": "Identifikačné číslo vozidla (VIN)",
+          "usable_battery_kwh": "Využiteľná kapacita batérie (kWh)",
+          "command_mode": "Oprávnenia príkazov",
+          "allow_wake": "Povoliť integrácii prebúdzať vozidlo"
+        },
+        "data_description": {
+          "tokens_json": "Celý súbor vrátane json obalu",
+          "tenant_json": "Celý súbor – obsahuje deviceId, na ktoré sú tokeny zapečatené",
+          "vin": "Načíta sa zo súboru tokenov, ak ho obsahuje, takže toto pole zvyčajne nechaj prázdne",
+          "usable_battery_kwh": "Nastav podľa batérie tvojho vozidla a hodnoty, pod ktorou sa uvádza. VIN určuje iba modelovú radu, takže sa to nedá určiť automaticky. Využiteľné kWh: G6 66.0 = 65.3 | G6 68.5 = 67.8 | G6 80.8 = 80.0 | G6 87.5 (MY24 NMC) = 87.5 | G9 78.2 = 75.8 | G9 79.0 = 78.2 | G9 93.1 (LFP, od MY25) = 92.2 | G9 98.0 (NMC, MY23-24) = 93.1. Používa sa len na odhad spotreby pri parkovaní.",
+          "command_mode": "Predvolené pre novú inštaláciu je Safe Plus: stav, klimatizácia, svetlá, zamknutie a nabíjanie; odomknutie, kufor, okná, OTA a surové príkazy zostávajú vypnuté. Read only a Safe sú užšie; Full access zahŕňa aj odomknutie. Custom je dostupné v nastaveniach (Configure).",
+          "allow_wake": "Prebudenie spiaceho vozidla spotrebuje trochu 12V batérie a používa sa len na získanie čerstvého úplného stavu. Dopyty počas nabíjania a jazdy tým nie sú ovplyvnené."
+        }
+      },
+      "command_mode": {
+        "title": "Čo smie táto integrácia s autom robiť?",
+        "description": "Toto je horný limit pre celú integráciu, nie oprávnenie používateľa: platí aj pre automatizácie, skripty, hlasových asistentov a prístupové tokeny. Prihlasovacie údaje účtu sú na každej úrovni rovnaké – zmyslom je, aby uniknutý token alebo zdieľaný dashboard nemohol auto odomknúť.\n\nNezastaví to správcu (môže toto nastavenie zmeniť) ani nikoho, kto už dokáže čítať alebo upravovať konfiguráciu Home Assistanta. Zmeniť to môžeš kedykoľvek neskôr cez Nastaviť > Oprávnenia príkazov.",
+        "data": {
+          "command_mode": "Oprávnenia príkazov",
+          "allow_wake": "Povoliť integrácii prebúdzať vozidlo"
+        },
+        "data_description": {
+          "command_mode": "Predvolené pre novú inštaláciu je Safe Plus: stav, klimatizácia, svetlá, zamknutie a nabíjanie; odomknutie, kufor, okná, OTA a surové príkazy zostávajú vypnuté. Read only a Safe sú užšie; Full access je režim, v ktorom integrácia fungovala pred pridaním tejto voľby, a zahŕňa aj odomknutie. Ak chceš nastaviť jednotlivé skupiny funkcií zvlášť, zvoľ Custom.",
+          "allow_wake": "Prebudenie spiaceho vozidla spotrebuje trochu 12V batérie a používa sa len na získanie čerstvého úplného stavu. Vypnutím bude integrácia prísne pasívna za cenu starších údajov v senzoroch."
+        }
+      }
+    },
+    "error": {
+      "required": "Toto pole je povinné",
+      "invalid_client_id": "Client ID musí mať formát xmart:app:userId:deviceUUID",
+      "cannot_connect": "Nepodarilo sa pripojiť k XPENG MQTT brokeru",
+      "login_failed": "Prihlásenie zlyhalo. Skontroluj e-mail a heslo.",
+      "invalid_code": "V tejto URL sa nenašiel autorizačný kód. Po prihlásení skopíruj celú URL z adresného riadka.",
+      "unknown": "Neočakávaná chyba",
+      "captcha_gated": "XPENG vyžaduje posuvnú captchu, ktorú dokáže vyriešiť iba človek jej potiahnutím v skutočnom prehliadači – Home Assistant to nedokáže. Spusti tools/onboard_email_login.py na počítači s prehliadačom (nástroj otvorí posuvník XPENG; raz ho potiahni), potom pridaj integráciu znova pomocou metódy \"Import tokens from the onboarding tool\" a vlož oba vytvorené súbory.",
+      "invalid_tokens_json": "Toto nie je platný JSON, takže to nemôže byť súbor xpeng_tokens.json vytvorený prihlasovacím nástrojom. Vlož celý súbor presne tak, ako ho nástroj uložil.",
+      "invalid_tokens": "V dátach tokenov chýba povinná položka: musia obsahovať accessToken a buď clientId v mqttAccount, alebo uid. Spusti prihlasovací nástroj znova a použi súbory z toho istého spustenia.",
+      "invalid_tokens_path": "Nepodarilo sa načítať túto cestu k xpeng_tokens.json na hostiteľovi Home Assistanta. Skontroluj cestu alebo radšej vlož obsah súboru.",
+      "invalid_tenant_json": "Toto nie je platný JSON, takže to nemôže byť súbor xpeng_tenant.json vytvorený prihlasovacím nástrojom. Vlož celý súbor presne tak, ako ho nástroj uložil.",
+      "invalid_tenant": "V dátach tenanta chýba povinná položka: musí obsahovať deviceId a neprázdny zoznam kľúčov (keys), pričom každý kľúč musí byť v base64 formáte, aký zapisuje prihlasovací nástroj. Spusti prihlasovací nástroj znova a použi súbor tenant z toho istého spustenia – tokeny a tenant tvoria zhodný pár.",
+      "invalid_tenant_path": "Nepodarilo sa načítať túto cestu k xpeng_tenant.json na hostiteľovi Home Assistanta. Skontroluj cestu alebo radšej vlož obsah súboru.",
+      "invalid_vin": "Súbor tokenov neobsahuje VIN a žiadne nebolo zadané. Zadaj 17-znakové VIN vozidla, ku ktorému tieto tokeny patria.",
+      "vin_mismatch": "Dvojica tokenov patrí k inému vozidlu než tento záznam integrácie. Importuj ich radšej do záznamu pre príslušné VIN."
+    },
+    "abort": {
+      "already_configured": "Toto vozidlo je už nakonfigurované",
+      "reconfigured": "Prihlasovacie údaje boli úspešne aktualizované",
+      "reauth_successful": "Opätovné overenie bolo úspešné. Prihlasovacie údaje boli obnovené.",
+      "no_credentials": "Nie sú uložené žiadne prihlasovacie údaje (e-mail/heslo). Nakonfiguruj integráciu znova.",
+      "login_failed": "Opätovné overenie zlyhalo: XPENG odmietol pokus o prihlásenie. Vykonaj opätovné prihlásenie cez onboarding nástroj, potom odstráň tento záznam XPENG a pridaj vozidlo znova pomocou metódy \"Import tokens from the onboarding tool\".",
+      "captcha_gated": "XPENG na prihlásenie vyžaduje posuvnú captchu, ktorú nie je možné vyriešiť v Home Assistante. Spusti tools/onboard_email_login.py na počítači s prehliadačom a raz potiahni posuvník, potom odstráň tento záznam XPENG a pridaj vozidlo znova pomocou metódy \"Import tokens from the onboarding tool\".",
+      "unknown": "Neznáma chyba",
+      "command_mode_unreachable": "Tento sprievodca stratil kontext; začni znova cez Pridať integráciu."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Možnosti XPENG",
+        "data": {
+          "command_mode": "Oprávnenia príkazov",
+          "allow_wake": "Povoliť integrácii prebúdzať vozidlo",
+          "scan_interval": "Interval MQTT dopytov (sekundy)",
+          "parked_scan_interval": "Interval dopytov pri parkovaní (sekundy)",
+          "mqtt_refresh_interval": "Bezpečnostný interval obnovy MQTT údajov (sekundy)",
+          "rest_scan_interval": "Interval REST API dopytov (sekundy)",
+          "mqtt_listener_enabled": "Povoliť MQTT poslucháča",
+          "mqtt_listener_topics": "MQTT témy na odber",
+          "mqtt_topic_discovery": "Povoliť objavovanie MQTT tém",
+          "capture_enabled": "Zaznamenávať surové MQTT rámce do súboru",
+          "capture_path": "Adresár pre záznamy",
+          "capture_topics": "Témy na zaznamenávanie",
+          "token_file": "Súbor prihlasovacích tokenov (starší spôsob)",
+          "tenant_file": "Súbor vyrovnávacej pamäte tenanta (starší spôsob)",
+          "cert_dir": "Adresár certifikátov",
+          "iccid": "TBox SIM ICCID",
+          "usable_battery_kwh": "Využiteľná kapacita batérie (kWh)",
+          "abrp_token": "ABRP používateľský token (voliteľné)",
+          "notification_poll_interval": "Interval kontroly Centra správ (sekundy)",
+          "teslamate_provider_enabled": "Povoliť TeslaMate API poskytovateľa",
+          "teslamate_provider_port": "Port TeslaMate poskytovateľa",
+          "teslamate_provider_token": "Token TeslaMate poskytovateľa",
+          "legacy_entities": "Ponechať staré tlačidlá a duplicitné senzory",
+          "charge_port_controls": "Motorizované ovládanie nabíjacieho portu",
+          "tyre_pressure_unit": "Jednotka tlaku v pneumatikách",
+          "enable_vehicle_card": "Nainštalovať a spravovať dashboard kartu XPENG Vehicle"
+        },
+        "data_description": {
+          "command_mode": "Read only, Safe, Safe Plus a Full access sú predvoľby; Custom otvorí druhú obrazovku, kde môžeš pre každú skupinu funkcií nastaviť Full, Read only alebo Disabled. Inštalácia, ktorá ešte nebola konfigurovaná, zostáva na Full access, takže zmena tohto nastavenia nemôže nečakane odobrať funkciu automatizácii.",
+          "allow_wake": "Ovplyvňuje iba prebúdzanie spiaceho vozidla pre úplnú aktualizáciu stavu. Dopyty počas nabíjania a jazdy tým nie sú ovplyvnené, pretože auto je už prebudené.",
+          "scan_interval": "Ako často dopytovať stav vozidla cez MQTT (10–3600 sekúnd). Dopyt vynúti odoslanie dát iba vtedy, keď sa auto nabíja alebo jazdí, takže nikdy neprebudí spiace auto; náznak nabíjania zvýši frekvenciu na tento interval.",
+          "parked_scan_interval": "Interval pasívnych dopytov pri parkovaní (60–7200 sekúnd). Spomalí aj REST dopyty počas parkovania. Nikdy neprebúdza vozidlo.",
+          "mqtt_refresh_interval": "Interval opakovania pri odpojenom MQTT klientovi a hranica veku pre senzor platnosti údajov (10–300 sekúnd). Údaje sa vytvárajú na vyžiadanie pred pripojením; toto nikdy neobnovuje aktívnu reláciu.",
+          "rest_scan_interval": "Ako často dopytovať REST API na obrázok vozidla a verziu XOS (60–3600 sekúnd). Notifikácie Centra správ majú vlastný interval.",
+          "mqtt_listener_enabled": "Odoberať ďalšie MQTT témy nad rámec hlavnej témy stavu vozidla",
+          "mqtt_listener_topics": "Ďalšie MQTT témy na odber (jedna na riadok alebo oddelené čiarkou). Podporuje MQTT zástupné znaky (+ a #) a rozbaľuje zástupné symboly device-id a user-id popísané v dokumentácii pod MQTT listener – napr. push kanál zariadenia aplikácie. Senzor poslucháča zaznamenáva, či broker každú tému povolil.",
+          "mqtt_topic_discovery": "Automaticky skúsiť odber známych tém XPENG brokera (CanPack, StatPack atď.) na objavenie dostupných dát",
+          "capture_enabled": "Zapísať každý rámec z tém nižšie do binárneho žurnálu na offline dekódovanie bez dekódovania alebo aktualizácie entít pri každom rámci.",
+          "capture_path": "Kam sa zapisujú záznamy. Použi cestu mimo /config – adresár /share sa nezálohuje do každej zálohy. Ak sa adresár nedá vytvoriť, použije sa <config>/xpeng-can.",
+          "capture_topics": "Jedna na riadok alebo oddelené čiarkou; MQTT zástupné znaky (+, #) sú podporované. Nechaj prázdne pre známe CAN témy.",
+          "token_file": "Cesta k JSON súboru prihlasovacích tokenov z CLI prihlasovacieho skriptu. Potrebné len vtedy, ak nepoužívaš prihlásenie priamo v HA.",
+          "tenant_file": "Cesta k uloženým dátam tenanta. Ak chýba, stiahne sa automaticky.",
+          "cert_dir": "Absolútna cesta k adresáru obsahujúcemu ca-chain.crt, client-cert-0.pem a client-key.pem. Predvolené: /config/custom_components/xpeng/certs.",
+          "iccid": "TBox SIM ICCID. Voliteľné: nechaj prázdne a tento senzor sa nevytvorí; vyplň ho a integrácia pridá jeden diagnostický senzor s touto hodnotou. Žiadne aplikačné API ho neposkytuje, prečítaj ho na obrazovke vozidla zadaním *#9925*131# v telefónnom vytáčaní hlavnej jednotky.",
+          "usable_battery_kwh": "Nastav podľa batérie tvojho vozidla a hodnoty, pod ktorou sa uvádza. VIN určuje iba modelovú radu, takže sa to nedá určiť automaticky. Využiteľné kWh: G6 66.0 = 65.3 | G6 68.5 = 67.8 | G6 80.8 = 80.0 | G6 87.5 (MY24 NMC) = 87.5 | G9 78.2 = 75.8 | G9 79.0 = 78.2 | G9 93.1 (LFP, od MY25) = 92.2 | G9 98.0 (NMC, MY23-24) = 93.1. Používa sa len na odhad spotreby pri parkovaní.",
+          "abrp_token": "Odosiela aktuálny stav tvojho auta do A Better Route Planner, kým je tam naplánovaná trasa. V aplikácii ABRP otvor svoje auto, zvoľ Edit connection, potom Link pod Generic a vlož zobrazený token. Ponechaj prázdne, ak nechceš nič odosielať.",
+          "notification_poll_interval": "Ako často dopytovať Centrum správ XPENG na notifikácie. Šesť požiadaviek na jedno dopytovanie, jedna pre každú kategóriu; notifikácia nemôže prísť skôr ako tento interval. Senzor zaznamenáva skutočné oneskorenie ako `delay_s`.",
+          "teslamate_provider_enabled": "Spustiť API kompatibilné s Teslou na porte nižšie, aby mohol TeslaMate zaznamenávať toto auto, akoby to bola Tesla. Len na čítanie: neposkytuje žiadne príkazové trasy, takže nemôže pohnúť autom ani ho odomknúť. Predvolene vypnuté.",
+          "teslamate_provider_port": "Port, na ktorom poskytovateľ počúva, dostupný z kontajnera alebo hostiteľa TeslaMate. Nesmie byť 8123 (samotný Home Assistant). Predvolený je 8200, aby nekolidoval s vlastným webovým rozhraním TeslaMate na porte 4000.",
+          "teslamate_provider_token": "Zdieľané tajomstvo. Skopíruj ho do premennej prostredia TOKEN v TeslaMate; TeslaMate ho posiela ako bearer token pri každej požiadavke a poskytovateľ všetko ostatné odmietne. Vygenerované pri prvom zobrazení – ak ho zmeníš, TeslaMate sa musí prihlásiť znova.",
+          "legacy_entities": "Vypni pre zjednotené kryty a prepínač nabíjania. Odstráni staré párové tlačidlá a duplicitné senzory; najprv aktualizuj automatizácie. Zapnutím obnovíš staršie entity.",
+          "charge_port_controls": "Vypni pri manuálnej krytke nabíjacieho portu. Entita krytu nabíjacieho portu bude naďalej hlásiť stav bez akcií otvorenia/zatvorenia.",
+          "tyre_pressure_unit": "Ako sa zobrazujú štyri senzory tlaku v pneumatikách: podľa systému jednotiek Home Assistanta alebo pevne v kPa, psi či bar. Jednotka zvolená priamo v nastaveniach konkrétnej entity má stále prednosť.",
+          "enable_vehicle_card": "Voliteľné, predvolene vypnuté. Zaregistruje jeden zdieľaný zdroj karty, aktualizuje ho spolu s integráciou a migruje zhodné staršie zdroje /local/. V režime YAML zdrojov načíta modul globálne; jednorazovo odstráň prípadný starý manuálny zdroj XPENG z YAML. Vypnutím pre všetky vozidlá alebo odstránením posledného zapojeného vozidla sa spravovaný zdroj odstráni. Rozloženia dashboardov sa nikdy neupravujú."
+        }
+      },
+      "groups": {
+        "title": "Oprávnenia príkazov podľa skupiny funkcií",
+        "description": "Každá skupina je nezávislá. Full povoľuje jej príkazy, Read only ponecháva jej entity a ich stav, ale odmieta každý príkaz, a Disabled ich nevytvorí vôbec.\n\nSkupiny sú rozdelené podľa toho, čo akcia s autom robí, nie podľa subsystému – preto zamknutie a odomknutie nie sú v tej istej skupine: zamknutie prístup iba odoberá, odomknutie auto sprístupňuje.",
+        "data": {
+          "queries": "Dopyty a dáta",
+          "comfort": "Komfort a klimatizácia",
+          "lights": "Svetlá a výstrahy",
+          "charging": "Nabíjanie",
+          "securing": "Zabezpečovacie akcie",
+          "access": "Prístupové akcie",
+          "power": "Napájanie príslušenstva",
+          "firmware": "Firmvér a OTA",
+          "advanced": "Pokročilé a surové príkazy"
+        },
+        "data_description": {
+          "queries": "Aktualizácie stavu, prebudenie, dopyt na X-Guard, kontrola OTA, výpis rozvrhov HVAC, navigačné karty, zachytenie snímky.",
+          "comfort": "Klimatizácia kabíny a režimy (vrátane Režimu pre zvieratá a Sterilizácie), odmrazovanie, vyhrievanie/ventilácia sedadiel a volantu a rozvrhy HVAC. Ovládanie rýchlosti ventilátora je pozdržané.",
+          "lights": "Bliknúť svetlami, parkovacie svetlá, klaksón.",
+          "charging": "Spustenie a zastavenie nabíjania, limit nabitia a obe krytky nabíjacích portov.",
+          "securing": "Zamknúť, zavrieť okná, zavrieť kufor, aktivovať X-Guard. Tieto akcie prístup k autu iba obmedzujú, takže ho nemôžu ohroziť.",
+          "access": "Odomknúť, otvoriť kufor, otvoriť alebo vyvetrať okná, deaktivovať X-Guard. Toto je skupina, ktorá auto sprístupňuje.",
+          "power": "V2L zásuvka v kufri a jej časovač automatického vypnutia.",
+          "firmware": "Spustiť, zrušiť a povoliť automatické aktualizácie OTA a odoslať spätnú väzbu aktualizácie.",
+          "advanced": "send_raw_mqtt a scény X-Combo. Surové príkazy dokážu vyjadriť akúkoľvek inú skupinu vrátane odomknutia a scény sú nepriehľadné programy na strane servera – ponechaj na Full access, pokiaľ presne nevieš prečo to meniť."
+        }
+      }
+    },
+    "error": {
+      "cert_files_missing": "V tomto adresári chýba jeden alebo viac súborov certifikátov. Musí obsahovať ca-chain.crt, client-cert-0.pem a client-key.pem.",
+      "token_required": "Vyžaduje sa token s dĺžkou aspoň 8 znakov: poskytovateľ je dostupný v sieti a TeslaMate sa overuje touto hodnotou.",
+      "invalid_port": "Zadaj port medzi 1 a 65535.",
+      "port_conflict": "Port 8123 je vlastný HTTP server Home Assistanta. Zvoľ iný port, napr. 8200.",
+      "invalid_abrp_token": "Toto nevyzerá ako ABRP token. Vlož token, ktorý ABRP zobrazuje pre pripojenie Generic (písmená, číslice a pomlčky), alebo nechaj pole prázdne."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "battery_soc": {
+        "name": "Batéria"
+      },
+      "range": {
+        "name": "Dojazd"
+      },
+      "odometer": {
+        "name": "Počítadlo kilometrov"
+      },
+      "charging_state": {
+        "name": "Stav nabíjania"
+      },
+      "charge_power": {
+        "name": "Nabíjací výkon"
+      },
+      "charge_voltage": {
+        "name": "Nabíjacie napätie"
+      },
+      "charge_current": {
+        "name": "Nabíjací prúd"
+      },
+      "charge_rate": {
+        "name": "Rýchlosť nabíjania"
+      },
+      "discharge_capacity": {
+        "name": "Vybíjacia kapacita"
+      },
+      "charge_limit": {
+        "name": "Limit nabíjacieho prúdu"
+      },
+      "max_charge": {
+        "name": "Maximálne nabitie"
+      },
+      "charge_time_remaining": {
+        "name": "Zostávajúci čas nabíjania"
+      },
+      "slow_charge_port": {
+        "name": "Nabíjací port"
+      },
+      "fast_charge_added_range": {
+        "name": "Pridaný dojazd rýchlonabíjaním"
+      },
+      "charge_schedule_start": {
+        "name": "Začiatok rozvrhu nabíjania"
+      },
+      "charge_schedule_end": {
+        "name": "Koniec rozvrhu nabíjania"
+      },
+      "cabin_temperature": {
+        "name": "Teplota v kabíne"
+      },
+      "set_temperature": {
+        "name": "Nastavená teplota"
+      },
+      "hvac_fan_speed": {
+        "name": "Rýchlosť ventilátora HVAC"
+      },
+      "latitude": {
+        "name": "Zemepisná šírka"
+      },
+      "longitude": {
+        "name": "Zemepisná dĺžka"
+      },
+      "speed": {
+        "name": "Rýchlosť"
+      },
+      "heading": {
+        "name": "Smer jazdy"
+      },
+      "shift_state": {
+        "name": "Zaradený stupeň"
+      },
+      "vehicle_mode": {
+        "name": "Režim vozidla"
+      },
+      "car_power_state": {
+        "name": "Stav napájania"
+      },
+      "tyre_pressure_fl": {
+        "name": "Tlak v pneumatike vpredu vľavo"
+      },
+      "tyre_pressure_fr": {
+        "name": "Tlak v pneumatike vpredu vpravo"
+      },
+      "tyre_pressure_rl": {
+        "name": "Tlak v pneumatike vzadu vľavo"
+      },
+      "tyre_pressure_rr": {
+        "name": "Tlak v pneumatike vzadu vpravo"
+      },
+      "driver_seat_heat": {
+        "name": "Vyhrievanie sedadla vodiča"
+      },
+      "passenger_seat_heat": {
+        "name": "Vyhrievanie sedadla spolujazdca"
+      },
+      "steering_wheel_heat": {
+        "name": "Vyhrievanie volantu"
+      },
+      "trunk_power_timer": {
+        "name": "Časovač napájania kufra"
+      },
+      "last_charge_energy": {
+        "name": "Energia posledného nabíjania"
+      },
+      "last_charge_range": {
+        "name": "Dojazd pridaný posledným nabíjaním"
+      },
+      "last_charge_duration": {
+        "name": "Trvanie posledného nabíjania"
+      },
+      "sentinel_sensitivity": {
+        "name": "Citlivosť strážcu"
+      },
+      "ota_status": {
+        "name": "Stav OTA"
+      },
+      "ota_last_checked": {
+        "name": "Posledná kontrola OTA"
+      },
+      "hvac_quick_warm": {
+        "name": "Rýchle vyhriatie HVAC"
+      },
+      "hvac_quick_cool": {
+        "name": "Rýchle vychladenie HVAC"
+      },
+      "range_type": {
+        "name": "Typ dojazdu"
+      },
+      "credential_age": {
+        "name": "Vek prihlasovacích údajov"
+      },
+      "last_renewal": {
+        "name": "Posledná obnova"
+      },
+      "last_update": {
+        "name": "Posledná aktualizácia dát"
+      },
+      "last_data_update": {
+        "name": "Časová pečiatka posledných dát"
+      },
+      "xos_version": {
+        "name": "Verzia XOS"
+      },
+      "mqtt_listener": {
+        "name": "MQTT poslucháč"
+      },
+      "mqtt_discovery": {
+        "name": "MQTT objavovanie"
+      },
+      "capture": {
+        "name": "Surový záznam"
+      },
+      "command_feedback": {
+        "name": "Odozva príkazu"
+      },
+      "last_notification": {
+        "name": "Posledná notifikácia"
+      },
+      "maintenance": {
+        "name": "Ďalšia údržba"
+      },
+      "xcombos": {
+        "name": "X-Combos"
+      },
+      "parked_consumption": {
+        "name": "Spotreba pri parkovaní"
+      },
+      "ota_upgrade": {
+        "name": "Aktualizácia OTA"
+      },
+      "beta_program": {
+        "name": "Beta program"
+      },
+      "remote_capabilities": {
+        "name": "Vzdialené možnosti"
+      },
+      "vehicle_extension": {
+        "name": "Rozšírenie vozidla"
+      },
+      "left_comfort_preon_seconds": {
+        "name": "Odpočet komfortného predzapnutia"
+      },
+      "hvac_schedules": {
+        "name": "Rozvrhy HVAC"
+      },
+      "cdu_id": {
+        "name": "CDU ID"
+      },
+      "cdu_partition": {
+        "name": "Oddiel CDU"
+      },
+      "vehicle_identity": {
+        "name": "Identita vozidla"
+      },
+      "iccid": {
+        "name": "TBox ICCID"
+      },
+      "weather": {
+        "name": "Počasie pri vozidle"
+      },
+      "polling_status": {
+        "name": "Stav dopytovania"
+      },
+      "next_poll": {
+        "name": "Ďalšie dopytovanie"
+      },
+      "account": {
+        "name": "Účet"
+      },
+      "driver_seat_ventilation": {
+        "name": "Ventilácia sedadla vodiča"
+      },
+      "passenger_seat_ventilation": {
+        "name": "Ventilácia sedadla spolujazdca"
+      },
+      "left_rear_seat_heat": {
+        "name": "Vyhrievanie ľavého zadného sedadla"
+      },
+      "right_rear_seat_heat": {
+        "name": "Vyhrievanie pravého zadného sedadla"
+      },
+      "left_rear_seat_ventilation": {
+        "name": "Ventilácia ľavého zadného sedadla"
+      },
+      "right_rear_seat_ventilation": {
+        "name": "Ventilácia pravého zadného sedadla"
+      }
+    },
+    "calendar": {
+      "hvac_schedule_calendar": {
+        "name": "Rozvrh HVAC"
+      }
+    },
+    "binary_sensor": {
+      "locked": {
+        "name": "Zámok"
+      },
+      "charging": {
+        "name": "Nabíjanie"
+      },
+      "battery_preheating": {
+        "name": "Predohrev batérie"
+      },
+      "plugged_in": {
+        "name": "Kábel pripojený"
+      },
+      "hvac_on": {
+        "name": "Klimatizácia"
+      },
+      "hvac_auto": {
+        "name": "Automatická klimatizácia"
+      },
+      "defrost": {
+        "name": "Odmrazovanie"
+      },
+      "mirror_heat": {
+        "name": "Vyhrievanie zrkadiel"
+      },
+      "any_door_open": {
+        "name": "Dvere"
+      },
+      "driver_door": {
+        "name": "Dvere vodiča"
+      },
+      "passenger_door": {
+        "name": "Dvere spolujazdca"
+      },
+      "rear_left_door": {
+        "name": "Ľavé zadné dvere"
+      },
+      "rear_right_door": {
+        "name": "Pravé zadné dvere"
+      },
+      "trunk": {
+        "name": "Kufor"
+      },
+      "bonnet": {
+        "name": "Predná kapota"
+      },
+      "any_window_open": {
+        "name": "Okná"
+      },
+      "sentinel_mode": {
+        "name": "Režim strážcu"
+      },
+      "trunk_power": {
+        "name": "Napájanie kufra"
+      },
+      "xguard": {
+        "name": "Kamera X-Guard"
+      },
+      "temp_lock": {
+        "name": "Dočasné zamknutie"
+      },
+      "credentials_valid": {
+        "name": "Prihlasovacie údaje platné"
+      },
+      "mqtt_connected": {
+        "name": "MQTT pripojené"
+      }
+    },
+    "device_tracker": {
+      "location": {
+        "name": "Poloha"
+      }
+    },
+    "button": {
+      "flash_lights": {
+        "name": "Bliknúť svetlami"
+      },
+      "honk_horn": {
+        "name": "Zatrúbiť"
+      },
+      "close_windows": {
+        "name": "Zavrieť okná"
+      },
+      "vent_windows": {
+        "name": "Vyvetrať okná"
+      },
+      "force_update": {
+        "name": "Vynútiť aktualizáciu"
+      },
+      "wake_vehicle": {
+        "name": "Prebudiť vozidlo"
+      },
+      "query_xguard": {
+        "name": "Dopyt na X-Guard"
+      },
+      "open_trunk": {
+        "name": "Otvoriť kufor"
+      },
+      "close_trunk": {
+        "name": "Zavrieť kufor"
+      },
+      "start_charge": {
+        "name": "Spustiť nabíjanie"
+      },
+      "stop_charge": {
+        "name": "Zastaviť nabíjanie"
+      },
+      "open_charge_port": {
+        "name": "Otvoriť nabíjací port"
+      },
+      "close_charge_port": {
+        "name": "Zavrieť nabíjací port"
+      },
+      "open_windows": {
+        "name": "Otvoriť okná"
+      }
+    },
+    "switch": {
+      "sentinel_switch": {
+        "name": "X-Guard"
+      },
+      "trunk_power_switch": {
+        "name": "Napájanie kufra"
+      },
+      "defrost_switch": {
+        "name": "Predné odmrazovanie"
+      },
+      "parking_lights_switch": {
+        "name": "Parkovacie svetlá"
+      },
+      "auto_upgrade_switch": {
+        "name": "Automatická aktualizácia OTA"
+      },
+      "charging": {
+        "name": "Nabíjanie"
+      },
+      "climate_max_heating": {
+        "name": "Maximálne kúrenie"
+      },
+      "climate_max_cooling": {
+        "name": "Maximálne chladenie"
+      },
+      "climate_refresh": {
+        "name": "Osvieženie vzduchu"
+      },
+      "climate_sterilisation": {
+        "name": "Sterilizácia"
+      },
+      "climate_ac_cleaning": {
+        "name": "Čistenie klimatizácie"
+      },
+      "climate_rear_defrost": {
+        "name": "Odmrazovanie zadného okna"
+      },
+      "climate_pet_mode": {
+        "name": "Režim pre zvieratá"
+      },
+      "climate_silent_mode": {
+        "name": "Tichý režim"
+      }
+    },
+    "number": {
+      "sentinel_sensitivity_control": {
+        "name": "Citlivosť strážcu"
+      },
+      "trunk_power_timer_control": {
+        "name": "Časovač napájania kufra"
+      },
+      "charge_limit_control": {
+        "name": "Limit nabitia"
+      },
+      "charge_current_limit_control": {
+        "name": "Limit nabíjacieho prúdu"
+      },
+      "fan_speed_control": {
+        "name": "Rýchlosť ventilátora"
+      }
+    },
+    "climate": {
+      "cabin_climate": {
+        "name": "Klimatizácia"
+      }
+    },
+    "lock": {
+      "door_lock": {
+        "name": "Zámok dverí"
+      }
+    },
+    "select": {
+      "driver_seat_heat_select": {
+        "name": "Vyhrievanie sedadla vodiča"
+      },
+      "passenger_seat_heat_select": {
+        "name": "Vyhrievanie sedadla spolujazdca"
+      },
+      "steering_wheel_heat_select": {
+        "name": "Vyhrievanie volantu"
+      },
+      "driver_seat_ventilation_select": {
+        "name": "Ventilácia sedadla vodiča"
+      },
+      "passenger_seat_ventilation_select": {
+        "name": "Ventilácia sedadla spolujazdca"
+      },
+      "left_rear_seat_heat_select": {
+        "name": "Vyhrievanie ľavého zadného sedadla"
+      },
+      "right_rear_seat_heat_select": {
+        "name": "Vyhrievanie pravého zadného sedadla"
+      },
+      "left_rear_seat_ventilation_select": {
+        "name": "Ventilácia ľavého zadného sedadla"
+      },
+      "right_rear_seat_ventilation_select": {
+        "name": "Ventilácia pravého zadného sedadla"
+      }
+    },
+    "image": {
+      "vehicle_picture": {
+        "name": "Obrázok vozidla"
+      }
+    },
+    "cover": {
+      "trunk": {
+        "name": "Kufor"
+      },
+      "windows": {
+        "name": "Okná"
+      },
+      "charge_port": {
+        "name": "Nabíjací port"
+      }
+    }
+  },
+  "issues": {
+    "login_expired": {
+      "title": "Prihlásenie XPENG pre {entry} vypršalo (VIN {vin})",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Znovu importovať tokeny XPENG",
+            "description": "Platnosť prihlasovacích údajov XPENG pre **{entry}** (VIN `{vin}`) vypršala a nepodarilo sa ich automaticky obnoviť, takže entity vozidla sa prestali aktualizovať.\n\nHome Assistant sa nedokáže prihlásiť sám: XPENG chráni prihlásenie posuvnou captchou, ktorú dokáže vyriešiť iba človek jej potiahnutím v skutočnom prehliadači.\n\n**1.** Na počítači spusti onboarding nástroj znova:\n\n```\npython3 tools/onboard_email_login.py \\\n    --email YOUR_EMAIL --password 'YOUR_PASSWORD' \\\n    --save --mqtt\n```\n\nPo otvorení prehliadača raz potiahni posuvník.\n\n**2.** Nižšie vlož oba vytvorené súbory a odošli ich. Potrebné sú oba: tenant obsahuje identitu zariadenia, na ktorú boli tokeny zapečatené.\n\nPodrobný návod: https://github.com/xpengtoolkit/xpengtoolkit#setup",
+            "data": {
+              "tokens_json": "Obsah xpeng_tokens.json",
+              "tokens_path": "…alebo cesta k nemu na hostiteľovi Home Assistanta",
+              "tenant_json": "Obsah xpeng_tenant.json",
+              "tenant_path": "…alebo cesta k nemu na hostiteľovi Home Assistanta"
+            },
+            "data_description": {
+              "tokens_json": "Vlož celý súbor vrátane json obalu.",
+              "tenant_json": "Vlož celý súbor. Musí pochádzať z rovnakého spustenia ako tokeny."
+            }
+          }
+        },
+        "abort": {
+          "entry_gone": "Tento záznam integrácie už neexistuje, takže nebolo čo opravovať."
+        }
+      }
+    },
+    "credentials_rejected": {
+      "title": "Prihlasovacie údaje XPENG pre {entry} boli odmietnuté (VIN {vin})",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Znovu importovať tokeny XPENG",
+            "description": "XPENG odmietol uložené prihlasovacie údaje pre **{entry}** (VIN `{vin}`) a nepodarilo sa ich automaticky obnoviť.\n\nZvyčajne to znamená, že dvojica už nie je platná, alebo že tokeny a tenant pochádzajú z rôznych spustení prihlasovacieho nástroja – musia sa importovať spolu, pretože tenant uchováva identitu zariadenia, na ktorú boli tokeny zapečatené.\n\nSpusti znova `tools/onboard_email_login.py` a nižšie vlož novú dvojicu súborov. Pozri https://github.com/xpengtoolkit/xpengtoolkit#setup",
+            "data": {
+              "tokens_json": "Obsah xpeng_tokens.json",
+              "tokens_path": "…alebo cesta k nemu na hostiteľovi Home Assistanta",
+              "tenant_json": "Obsah xpeng_tenant.json",
+              "tenant_path": "…alebo cesta k nemu na hostiteľovi Home Assistanta"
+            },
+            "data_description": {
+              "tokens_json": "Vlož celý súbor vrátane json obalu.",
+              "tenant_json": "Vlož celý súbor. Musí pochádzať z rovnakého spustenia ako tokeny."
+            }
+          }
+        },
+        "abort": {
+          "entry_gone": "Tento záznam integrácie už neexistuje, takže nebolo čo opravovať."
+        }
+      }
+    }
+  },
+  "exceptions": {
+    "command_not_sent": {
+      "message": "Príkaz nebol odoslaný, pretože pripojenie XPENG MQTT nie je dostupné. Skontroluj senzor MQTT pripojené a skús to znova."
+    },
+    "invalid_seat_option": {
+      "message": "Nastavenie sedadla \"{option}\" nie je týmto ovládacím prvkom podporované."
+    },
+    "charge_port_control_disabled": {
+      "message": "Vzdialené ovládanie nabíjacieho portu je pre toto vozidlo vypnuté. Motorizované ovládanie nabíjacieho portu zapni iba vtedy, ak ho vozidlo podporuje."
+    },
+    "invalid_climate_option": {
+      "message": "Nepodporované nastavenie klimatizácie: {option}."
+    },
+    "pet_mode_rear_seat_reminder": {
+      "message": "Režim pre zvieratá nie je možné zapnúť na diaľku, kým je vo vozidle zapnuté upozornenie na zadné sedadlá (kód {code})."
+    },
+    "vehicle_command_rejected": {
+      "message": "Vozidlo odmietlo príkaz (kód {code}). Podrobnosti nájdeš v stave vozidla a v odozve príkazu."
+    },
+    "command_not_confirmed": {
+      "message": "Vozidlo nepotvrdilo príkaz. Pred ďalším pokusom skontroluj pripojenie a aktuálny stav vozidla."
+    },
+    "command_response_invalid": {
+      "message": "Vozidlo vrátilo neočakávanú odpoveď na príkaz. Podrobnosti nájdeš v odozve príkazu."
+    },
+    "charging_start_rejected": {
+      "message": "Nabíjanie sa nepodarilo spustiť (kód vozidla {code}). Skontroluj, či je pripojený kábel a či je nabíjacia stanica pripravená."
+    },
+    "fan_speed_unverified": {
+      "message": "Vzdialené ovládanie rýchlosti ventilátora nebolo pre toto vozidlo overené."
+    },
+    "climate_mode_unavailable": {
+      "message": "Nie je potvrdené, že toto vozidlo podporuje režim {mode}."
+    },
+    "climate_start_partial": {
+      "message": "Cieľová teplota bola aktualizovaná, ale zapnutie klimatizácie sa nepodarilo potvrdiť: {error}. Pred opakovaním skontroluj stav vozidla."
+    }
+  }
+}
