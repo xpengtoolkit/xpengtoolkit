@@ -228,6 +228,15 @@ class CardRegistrationTests(unittest.IsolatedAsyncioTestCase):
         hass.http.async_register_static_paths.assert_awaited_once()
         self.assertEqual(len(resources.items), 1)
 
+    def test_card_supports_i18n_and_slovak_labels(self):
+        card_source = (ROOT / "custom_components/xpeng/www/xpeng-vehicle-card.js").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("const I18N = {", card_source)
+        self.assertIn('"Controls": "Ovládanie"', card_source)
+        self.assertIn('"Charging": "Nabíjanie"', card_source)
+        self.assertIn("_t(text", card_source)
+
 
 if __name__ == "__main__":
     unittest.main()
