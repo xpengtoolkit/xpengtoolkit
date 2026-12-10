@@ -197,6 +197,21 @@ class XPengSeatSelect(XPengEntity, SelectEntity):
     """One seat function: its own state field, its own level options."""
     _policy_group = GROUP_COMFORT
 
+    #: Vehicles whose front passenger seat answers ``cmd_type 2`` instead of ``0``.
+    #:
+    #: Measured on FJ (P7+) first, and on FF (G6 Facelift) on 2026-12-09 (issue
+    #: #38): `cmd_type 0` is refused with `code 8` ("Nicht unterstützt für dieses
+    #: Fahrzeug") for levels and ventilation alike, while
+    #: `cmd_type 2, mode 1, cmd_value 1` was answered `code 200`, reported
+    #: `passenger_seat_heat: 1` and physically heated the seat. The reporter's
+    #: capability dump agrees the hardware exists (`PASSENGER_SEAT_HEAT`/`WIND:
+    #: true`, `isSupportSeatFrontHeat`/`Wind: true`), so this is an encoding
+    #: difference, not a missing feature.
+    #:
+    #: Only measured types are listed; every other car keeps `cmd_type 0`, which
+    #: is what the reference G6 and the rest of the matrix use.
+    PASSENGER_CMD_TYPE_BY_VEHICLE_TYPE: dict[str, int] = {"FJ": 2, "FF": 2}
+
     def __init__(
         self,
         coordinator: XPengDataCoordinator,
@@ -252,8 +267,13 @@ class XPengSeatSelect(XPengEntity, SelectEntity):
         mode, cmd_value = self._commands[option]
         # Model discovery can finish after this entity was constructed.
         position = self._cmd_type
-        if position == 0 and getattr(self.coordinator, "vehicle_type_code", None) == "FJ":
-            position = 2
+        if position == 0:
+            position = self.PASSENGER_CMD_TYPE_BY_VEHICLE_TYPE.get(
+                str(
+                    getattr(self.coordinator, "vehicle_type_code", None) or ""
+                ).strip().upper(),
+                position,
+            )
 
         # `mode` selects the level (measured 2026-10-14); it is not the momentary press
         # this originally modelled. The off-first step is kept anyway, on purpose:
