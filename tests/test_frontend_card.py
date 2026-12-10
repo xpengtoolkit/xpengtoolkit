@@ -228,6 +228,20 @@ class CardRegistrationTests(unittest.IsolatedAsyncioTestCase):
         hass.http.async_register_static_paths.assert_awaited_once()
         self.assertEqual(len(resources.items), 1)
 
+    def test_card_exposes_quick_charging_ac_current_and_trunk_power(self):
+        card_source = (ROOT / "custom_components/xpeng/www/xpeng-vehicle-card.js").read_text(
+            encoding="utf-8"
+        )
+        for snippet in (
+            "charge_current_limit:",
+            "trunk_power:",
+            "data-current-preview",
+            "Start charging",
+            "Stop charging",
+            "Trunk power",
+        ):
+            self.assertIn(snippet, card_source)
+
 
 if __name__ == "__main__":
     unittest.main()
