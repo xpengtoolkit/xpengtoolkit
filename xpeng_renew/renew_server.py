@@ -154,6 +154,9 @@ ENTRY_ID = _setting("entry_id")
 # requires `create_entry` back from the POST below). An older integration
 # ignores an unknown field; a newer one stores it.
 COMMAND_MODE = _setting("command_mode", "safe_plus") or "safe_plus"
+# Whether the new entry may wake the car to refresh data. Sent with
+# command_mode; true keeps the behaviour every install had.
+ALLOW_WAKE = _setting_bool("allow_wake", True)
 # An override for the VIN used to create a config entry on a fresh install. The
 # onboarding tool records one in the token file when the API gave it one, so this
 # is only needed for a pair written before that, or by hand.
@@ -277,7 +280,8 @@ def _mint_pair() -> tuple[bool, str]:
     cmd = [
         sys.executable, TOOL,
         "--email", EMAIL,
-        "--password", PASSWORD,
+        # The password and solver token go in the child's environment
+        # (below), not its arguments, which any process listing shows.
         "--tools-dir", os.path.join(VENDOR, "tools"),
         "--device-id-out", DEVICE_ID_FILE,
         # guardian_token.mjs resolves playwright-core from
@@ -297,10 +301,16 @@ def _mint_pair() -> tuple[bool, str]:
         cmd += ["--device-id", device_id]
     if SOLVER_URL:
         cmd += ["--captcha-solver", SOLVER_URL]
-        if SOLVER_TOKEN:
-            cmd += ["--captcha-solver-token", SOLVER_TOKEN]
 
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
+    # The child runs a browser on XPENG's and NetEase's live JavaScript. It
+    # never calls Core, so it gets no Supervisor token: a browser exploit must
+    # not be able to reach Home Assistant's API with it.
+    env = {k: v for k, v in os.environ.items() if k not in ("SUPERVISOR_TOKEN", "HASSIO_TOKEN")}
+    env["XPENG_PASSWORD"] = PASSWORD
+    if SOLVER_URL and SOLVER_TOKEN:
+        env["XPENG_CAPTCHA_SOLVER_TOKEN"] = SOLVER_TOKEN
+
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=900, env=env)
     _write_run_log(proc.stdout or "", proc.stderr or "")
     # On failure stderr holds the traceback, and stdout holds only the progress
     # lines printed before it died. Reporting stdout alone is what reduced a
@@ -556,6 +566,7 @@ def _bootstrap_entry(pair_dir: str) -> tuple[bool, str]:
             # optional field on this form, so a fresh install created here is
             # not silently left at Full access.
             "command_mode": COMMAND_MODE,
+            "allow_wake": ALLOW_WAKE,
         },
     )
     if status != 200 or not isinstance(body, dict) or body.get("type") != "create_entry":
@@ -976,7 +987,9 @@ class Handler(BaseHTTPRequestHandler):
                 "last_reason": STATE["schedule_reason"] or None,
             },
             "configured": {
-                "email": EMAIL,
+                # /healthz has no auth (the Docker HEALTHCHECK calls it), so
+                # it says whether the email is set, not what it is.
+                "email": "set" if EMAIL else "unset",
                 "solver_url": SOLVER_URL,
                 **({"solver_url_note": SOLVER_URL_NOTE} if SOLVER_URL_NOTE else {}),
                 "pair_dir": PAIR_DIR,
@@ -1013,7 +1026,7 @@ if __name__ == "__main__":
         # the run that would have failed cryptically three hours later.
         _log("[!] " + SOLVER_URL_NOTE)
     _log("listening on :%d (email=%s solver=%s auth=%s)"
-         % (port, EMAIL or "<unset>", SOLVER_URL or "<unset>",
+         % (port, "set" if EMAIL else "<unset>", SOLVER_URL or "<unset>",
             "bearer" if RENEW_TOKEN else "open"))
     threading.Thread(target=_scheduler, name="scheduler", daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
