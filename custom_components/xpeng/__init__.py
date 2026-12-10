@@ -1109,6 +1109,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     mqtt_client.set_auth_failure_callback(_on_auth_failure)
 
+    # 3a'. The broker accepting the credential is success evidence too (see
+    # XPengMQTTClient.set_session_ok_callback): runs on the paho thread, so hop to
+    # the loop like every other writer of refresh_state.
+    def _on_session_ok() -> None:
+        hass.loop.call_soon_threadsafe(_record_credential_success, refresh_state)
+
+    mqtt_client.set_session_ok_callback(_on_session_ok)
+
     # 3b. Wire push notification callback (msg_type=3)
     def _on_push_notification(notification: dict) -> None:
         # ACCOUNT_KICK_OFF: the account signed in elsewhere. In practice that is
