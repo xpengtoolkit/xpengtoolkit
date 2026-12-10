@@ -173,6 +173,9 @@ class TestProvider(unittest.TestCase):
             def connect(self, host, port, keepalive=60):
                 pass
 
+            def connect_async(self, host, port, keepalive=60):
+                pass
+
             def loop_start(self):
                 pass
 
