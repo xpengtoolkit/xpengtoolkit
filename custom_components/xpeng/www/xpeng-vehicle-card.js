@@ -36,6 +36,95 @@
   ROLES.schedules=["sensor","hvac_schedules"];
   const SEATS = [["driver", "Driver"], ["passenger", "Passenger"], ["left_rear", "Rear left"], ["right_rear", "Rear right"]];
   for (const [seat] of SEATS) for (const kind of ["heating", "ventilation"]) ROLES[`${seat}_${kind}`] = ["select", `${seat}_seat_${kind}`];
+  const I18N = {
+    sk: {
+      "Controls": "Ovládanie", "Navigate": "Navigácia", "Climate": "Klíma", "Charging": "Nabíjanie", "Status": "Stav",
+      "Cloud connected": "Cloud pripojený", "Cloud offline": "Cloud offline",
+      "Estimated": "Odhadovaný", "Dynamic": "Dynamický", "WLTP": "WLTP", "CLTC": "CLTC", "NEDC": "NEDC",
+      "{type} range": "{type} dojazd", "Battery": "Batéria",
+      "Vehicle snapshot": "Snímka vozidla", "No snapshot yet": "Zatiaľ žiadna snímka", "Just now": "Práve teraz",
+      "{n} min ago": "pred {n} min", "{h} h {m} min ago": "pred {h} h {m} min", "{d} d ago": "pred {d} d",
+      "Windows closed": "Okná zatvorené", "Windows open / vented": "Okná otvorené / vyvetrané", "Windows {state}": "Okná: {state}",
+      "{temp} inside": "{temp} vnútri",
+      "Locked": "Zamknuté", "Unlocked": "Odomknuté", "Open": "Otvorené", "Closed": "Zatvorené",
+      "On": "Zapnuté", "Off": "Vypnuté", "Unknown": "Neznáme",
+      "Connected": "Pripojený", "Disconnected": "Odpojený",
+      "Complete": "Dokončené", "Scheduled": "Naplánované", "Idle": "Nečinné", "Error": "Chyba",
+      "Available": "Dostupné", "Unavailable": "Nedostupné", "Ready": "Pripravené",
+      "Locking…": "Zamykám…", "Unlocking…": "Odomykám…", "Opening…": "Otváram…", "Closing…": "Zatváram…",
+      "Heat 1": "Ohrev 1", "Heat 2": "Ohrev 2", "Heat 3": "Ohrev 3",
+      "Ventilation 1": "Ventilácia 1", "Ventilation 2": "Ventilácia 2", "Ventilation 3": "Ventilácia 3",
+      "Low": "Nízke", "Medium": "Stredné", "High": "Vysoké",
+      "Quick controls": "Rýchle ovládanie", "Access": "Prístup", "Lights & security": "Svetlá a zabezpečenie",
+      "Unlock": "Odomknúť", "Lock": "Zamknúť", "Door lock": "Zámok dverí",
+      "Unlock doors": "Odomknúť dvere", "Lock doors": "Zamknúť dvere",
+      "Windows": "Okná", "Trunk": "Kufor", "Charge port": "Nabíjací port",
+      "A/C on": "Zapnúť klímu", "A/C off": "Vypnúť klímu", "Air conditioning": "Klimatizácia",
+      "Horn": "Klaksón", "Flash lights": "Bliknúť svetlami", "Parking lights": "Parkovacie svetlá",
+      "X-Guard": "X-Guard", "Refresh": "Obnoviť", "Refresh data": "Obnoviť dáta", "Wake vehicle": "Prebudiť auto",
+      "Vent": "Vyvetrať", "Close": "Zavrieť", "Done": "Hotovo", "Cancel": "Zrušiť", "Confirm": "Potvrdiť",
+      "Vent {name}": "Vyvetrať {name}", "Open {name}": "Otvoriť {name}", "Close {name}": "Zavrieť {name}",
+      "windows": "okná", "trunk": "kufor", "charge port": "nabíjací port",
+      "This sends a command to your car.": "Týmto sa odošle príkaz do vášho vozidla.",
+      "Check there is enough space above and behind the car before opening the trunk.": "Pred otvorením kufra skontrolujte, či je nad a za autom dostatok miesta.",
+      "Ventilation and close. Full opening is not exposed by this integration.": "Vyvetranie a zatvorenie. Úplné otvorenie táto integrácia neponúka.",
+      "Cabin climate": "Klimatizácia kabíny", "Inside {inside} · Outside {outside}": "Vnútri {inside} · Vonku {outside}",
+      "Start": "Spustiť", "Stop": "Zastaviť", "Target temperature": "Cieľová teplota", "Set temperature": "Nastaviť teplotu",
+      "Set target temperature": "Nastaviť cieľovú teplotu", "Set {label}": "Nastaviť {label}",
+      "Decrease target temperature": "Znížiť cieľovú teplotu", "Increase target temperature": "Zvýšiť cieľovú teplotu",
+      "Fan speed": "Rýchlosť ventilátora", "Set fan speed": "Nastaviť rýchlosť ventilátora", "Set climate preset": "Nastaviť režim klímy",
+      "Windscreen defroster": "Odmrazovanie čelného skla", "Turn on": "Zapnúť", "Turn off": "Vypnúť", "Defrost": "Odmrazovanie",
+      "Start windscreen defroster": "Zapnúť odmrazovanie čelného skla", "Stop windscreen defroster": "Vypnúť odmrazovanie čelného skla",
+      "Climate modes": "Režimy klimatizácie", "Maximum heating": "Maximálne kúrenie", "Maximum cooling": "Maximálne chladenie",
+      "Sterilisation": "Sterilizácia", "A/C cleaning": "Čistenie klimatizácie",
+      "Rear window defroster": "Odmrazovanie zadného okna", "Pet mode": "Režim pre zvieratá", "Silent mode": "Tichý režim",
+      "Start {label}": "Spustiť {label}", "Stop {label}": "Zastaviť {label}",
+      "Planning": "Plánovanie", "Schedule": "Rozvrh", "A/C schedules": "Rozvrhy klimatizácie",
+      "Times use {zone}. Starts A/C using the vehicle’s saved settings. No days selected means run once.": "Časy sú v zóne {zone}. Spustí klimatizáciu s uloženými nastaveniami vozidla. Bez vybraných dní sa spustí raz.",
+      "Unknown time": "Neznámy čas", "Enabled": "Povolený", "Disabled": "Zakázaný", "Once": "Raz",
+      "Edit": "Upraviť", "Delete": "Vymazať", "No schedules reported.": "Nie sú hlásené žiadne rozvrhy.",
+      "Edit schedule": "Upraviť rozvrh", "New schedule": "Nový rozvrh", "Start time": "Čas spustenia",
+      "Save": "Uložiť", "Create": "Vytvoriť", "Cancel edit": "Zrušiť úpravu",
+      "Refresh schedules": "Obnoviť rozvrhy", "Delete schedule": "Vymazať rozvrh", "Save schedule": "Uložiť rozvrh", "Create schedule": "Vytvoriť rozvrh",
+      "Mon": "Po", "Tue": "Ut", "Wed": "St", "Thu": "Št", "Fri": "Pi", "Sat": "So", "Sun": "Ne",
+      "Seat comfort": "Komfort sedadiel", "Measured levels": "Namerané stupne",
+      "Driver": "Vodič", "Passenger": "Spolujazdec", "Rear left": "Vzadu vľavo", "Rear right": "Vzadu vpravo",
+      "Driver heat": "Vyhrievanie", "Driver ventilation": "Ventilácia",
+      "Passenger heat": "Vyhrievanie", "Passenger ventilation": "Ventilácia",
+      "Rear left heat": "Vyhrievanie", "Rear left ventilation": "Ventilácia",
+      "Rear right heat": "Vyhrievanie", "Rear right ventilation": "Ventilácia",
+      "Steering wheel": "Volant", "Steering wheel heat": "Vyhrievanie volantu",
+      "No climate or seat entities available.": "Nie sú dostupné žiadne entity klimatizácie ani sedadiel.",
+      "Charge power": "Nabíjací výkon", "Charge limit": "Limit nabitia", "Release to apply": "Uvoľnením potvrdíte",
+      "Charging control": "Ovládanie nabíjania", "Cable": "Kábel", "Time remaining": "Zostávajúci čas",
+      "Start charging": "Spustiť nabíjanie", "Stop charging": "Zastaviť nabíjanie",
+      "Trunk power": "Napájanie kufra", "AC charge current": "Nabíjací prúd (AC)",
+      "Set charge limit": "Nastaviť limit nabitia", "Set AC charge current": "Nastaviť nabíjací prúd",
+      "Start requires a connected charger and vehicle readiness. This controls the car; your evcc charging plan stays managed by evcc.": "Spustenie vyžaduje pripojenú nabíjačku a pripravenosť vozidla. Týmto ovládate auto; váš plán nabíjania v evcc naďalej riadi evcc.",
+      "Vehicle status": "Stav vozidla", "Driver door": "Dvere vodiča", "Passenger door": "Dvere spolujazdca",
+      "Rear left door": "Ľavé zadné dvere", "Rear right door": "Pravé zadné dvere", "Bonnet": "Predná kapota",
+      "Tyre pressures": "Tlak v pneumatikách", "Latest reported": "Posledné hlásené",
+      "Front left": "Vpredu vľavo", "Front right": "Vpredu vpravo", "Software": "Softvér",
+      "Last vehicle response: {state}": "Posledná odozva vozidla: {state}",
+      "{label} · sending…": "{label} · odosielam…",
+      "Request sent. Vehicle feedback and measured state appear below.": "Požiadavka odoslaná. Odozva vozidla a nameraný stav sa zobrazia nižšie.",
+      "The vehicle command failed.": "Príkaz vozidlu zlyhal.",
+      "Navigation": "Navigácia", "Destination push": "Odoslanie cieľa", "Integration update required": "Vyžaduje sa aktualizácia integrácie",
+      "Car position": "Poloha vozidla", "Not reported yet": "Zatiaľ nenahlásená", "Open in Google Maps": "Otvoriť v Google Maps",
+      "Copy link": "Kopírovať odkaz", "Use as destination": "Použiť ako cieľ", "Map": "Mapa",
+      "Route preview": "Náhľad trasy", "Refresh map with current location": "Obnoviť mapu aktuálnou polohou",
+      "Send a destination": "Odoslať cieľ", "Destination name or search": "Názov cieľa alebo vyhľadávanie",
+      "Search places": "Hľadať miesta", "Search Google Maps": "Hľadať v Google Maps",
+      "Google Maps link": "Odkaz Google Maps", "Fill from link": "Vyplniť z odkazu",
+      "Latitude": "Zemepisná šírka", "Longitude": "Zemepisná dĺžka", "Label (optional)": "Označenie (voliteľné)",
+      "Send to car": "Odoslať do auta", "Save route": "Uložiť trasu", "Copy share link": "Kopírovať odkaz",
+      "Google Places results": "Výsledky Google Places", "Clear": "Vymazať", "Use": "Použiť", "Share": "Zdieľať",
+      "Saved routes": "Uložené trasy", "Send": "Odoslať",
+      "No saved routes yet. Enter a destination and press “Save route”.": "Zatiaľ žiadne uložené trasy. Zadajte cieľ a stlačte „Uložiť trasu“.",
+      "Google Maps link copied.": "Odkaz Google Maps skopírovaný.", "Route removed.": "Trasa odstránená.",
+      "Choose a vehicle image entity or entity_prefix in the card editor. Multiple cars need an explicit selection.": "V editore karty vyberte entitu obrázka vozidla alebo entity_prefix. Pri viacerých autách je potrebný výslovný výber."
+    }
+  };
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
   const numeric = (v) => v !== null && v !== undefined && v !== "" && Number.isFinite(Number(v)) ? Number(v) : null;
   const known = (s) => s && !["unknown", "unavailable", ""].includes(s.state);
@@ -134,6 +223,15 @@
       this.config = {...config, navigation: config.navigation === true, google_maps_embed_key: typeof config.google_maps_embed_key === "string" ? config.google_maps_embed_key.trim() : "", ...(routes ? {routes} : {}), entities:{...(config.entities || {})}};
       if (!this.config.navigation && this._tab === "navigate") this._tab = "controls";
       this._snapshot = null; this._render();
+    }
+    _lang() {
+      const raw = String(this.config?.language && this.config.language !== "auto" ? this.config.language : (this._hass?.locale?.language || this._hass?.language || "en"));
+      return raw.toLowerCase().split(/[-_]/)[0] || "en";
+    }
+    _t(text, vars = null) {
+      let out = I18N[this._lang()]?.[text] ?? text;
+      if (vars) for (const [k, v] of Object.entries(vars)) out = out.replaceAll(`{${k}}`, String(v ?? ""));
+      return out;
     }
     set hass(hass) {
       this._hass = hass; if (!this.config) return;
@@ -463,7 +561,9 @@
       await this._copyMessage(this._mapsHref(latitude, longitude));
     }
     _human(key) {
-      const s = this._state(key); return ({on:"On",off:"Off",locked:"Locked",unlocked:"Unlocked",open:"Open",closed:"Closed",locking:"Locking…",unlocking:"Unlocking…",opening:"Opening…",closing:"Closing…"})[s] || s;
+      const s = this._state(key);
+      const map = {on:"On",off:"Off",locked:"Locked",unlocked:"Unlocked",open:"Open",closed:"Closed",locking:"Locking…",unlocking:"Unlocking…",opening:"Opening…",closing:"Closing…"};
+      return this._t(map[s] || s);
     }
     _action(key, service, data = {}, label, confirm = false) { return {key, service, data, label, confirm}; }
     _btn(label, glyph, action, options = {}) {
@@ -523,66 +623,70 @@
       if (this._busy) return;
       try {
         const {id,domain,service,targetless,data} = this._validate(a);
-        this._panel = null; this._busy = true; this._message = {text:`${a.label || "Command"} · sending…`}; this._render();
+        this._panel = null; this._busy = true; this._message = {text:this._t("{label} · sending…", {label: a.label || "Command"})}; this._render();
         await this._hass.callService(domain, service, {...(data || a.data)}, targetless?undefined:{entity_id:id});
-        this._message = {text:a.service === "xpeng.send_navigation" ? "Destination sent. The car plans the route; the card appears on the head unit when it is received." : "Request sent. Vehicle feedback and measured state appear below."};
-      } catch (error) { this._message = {text:error.message || "The vehicle command failed.", error:true}; }
+        this._message = {text:a.service === "xpeng.send_navigation" ? this._t("Destination sent. The car plans the route; the card appears on the head unit when it is received.") : this._t("Request sent. Vehicle feedback and measured state appear below.")};
+      } catch (error) { this._message = {text:error.message || this._t("The vehicle command failed."), error:true}; }
       finally { this._busy = false; this._render(); }
     }
     _age(value) {
-      const ms = Date.parse(value); if (!Number.isFinite(ms)) return "No snapshot yet";
-      const min = Math.max(0,Math.floor((Date.now()-ms)/60000)); return min < 1 ? "Just now" : min < 60 ? `${min} min ago` : min < 1440 ? `${Math.floor(min/60)} h ${min%60} min ago` : `${Math.floor(min/1440)} d ago`;
+      const ms = Date.parse(value); if (!Number.isFinite(ms)) return this._t("No snapshot yet");
+      const min = Math.max(0,Math.floor((Date.now()-ms)/60000)); return min < 1 ? this._t("Just now") : min < 60 ? this._t("{n} min ago", {n:min}) : min < 1440 ? this._t("{h} h {m} min ago", {h:Math.floor(min/60), m:min%60}) : this._t("{d} d ago", {d:Math.floor(min/1440)});
     }
     _hero() {
       const range = this._entity("range"), battery = numeric(this._entity("battery")?.state), locked = this._state("lock");
       const image = this._entity("image")?.attributes.entity_picture;
       const img = image && /^(\/|https?:\/\/)/.test(image) ? (this._hass.hassUrl ? this._hass.hassUrl(image) : image) : null;
-      return `<aside class="hero"><div class="top"><div class="brand"><span class="mark" aria-hidden="true">×</span><div><div class="eyebrow">XPENG</div><h2>${esc(this.config.name || "My XPENG")}</h2></div></div><div class="cloud"><i class="dot ${this._state("connected") === "on" ? "" : "offline"}"></i>${this._state("connected") === "on" ? "Cloud connected" : "Cloud offline"}</div></div>
-        <div class="range-row"><div><span class="range-value">${esc(this._formatState("range",1))}<span class="range-unit">${esc(range?.attributes.unit_of_measurement || "km")}</span></span><div class="range-caption">${esc(this._state("range_type", "Estimated"))} range</div></div><div class="battery"><div class="battery-value">${battery === null ? "—" : esc(battery)}<small> %</small></div><div class="battery-track"><div class="battery-fill" style="--level:${Math.max(0,Math.min(100,battery||0))}%"></div></div><span class="muted">Battery</span></div></div>
+      const winState = this._state("windows");
+      const winPill = winState === "closed" ? this._t("Windows closed") : winState === "open" ? this._t("Windows open / vented") : this._t("Windows {state}", {state: this._human("windows").toLowerCase()});
+      return `<aside class="hero"><div class="top"><div class="brand"><span class="mark" aria-hidden="true">×</span><div><div class="eyebrow">XPENG</div><h2>${esc(this.config.name || "My XPENG")}</h2></div></div><div class="cloud"><i class="dot ${this._state("connected") === "on" ? "" : "offline"}"></i>${esc(this._t(this._state("connected") === "on" ? "Cloud connected" : "Cloud offline"))}</div></div>
+        <div class="range-row"><div><span class="range-value">${esc(this._formatState("range",1))}<span class="range-unit">${esc(range?.attributes.unit_of_measurement || "km")}</span></span><div class="range-caption">${esc(this._t("{type} range", {type: this._t(this._state("range_type", "Estimated"))}))}</div></div><div class="battery"><div class="battery-value">${battery === null ? "—" : esc(battery)}<small> %</small></div><div class="battery-track"><div class="battery-fill" style="--level:${Math.max(0,Math.min(100,battery||0))}%"></div></div><span class="muted">${esc(this._t("Battery"))}</span></div></div>
         <div class="vehicle">${img ? `<img src="${esc(img)}" alt="${esc(this.config.name || "XPENG vehicle")}" referrerpolicy="no-referrer">` : `<ha-icon class="fallback" icon="mdi:car-side"></ha-icon>`}</div>
-        <div class="hero-status"><span class="pill ${locked === "unlocked" ? "warn" : ""}">${icon(locked === "locked" ? "lock-outline" : "lock-open-outline")}${esc(this._human("lock"))}</span>${this._entity("windows") ? `<span class="pill ${this._state("windows") === "open" ? "warn" : ""}">${icon("car-door")}${this._state("windows") === "closed" ? "Windows closed" : this._state("windows") === "open" ? "Windows open / vented" : "Windows " + esc(this._human("windows").toLowerCase())}</span>` : ""}${this._entity("climate") ? `<span class="pill">${icon("thermometer")}${esc(this._display("cabin"))} inside</span>` : ""}</div>
-        <div class="hero-bottom"><span>Vehicle snapshot</span><span>${esc(this._age(this._entity("updated")?.state))}</span></div></aside>`;
+        <div class="hero-status"><span class="pill ${locked === "unlocked" ? "warn" : ""}">${icon(locked === "locked" ? "lock-outline" : "lock-open-outline")}${esc(this._human("lock"))}</span>${this._entity("windows") ? `<span class="pill ${winState === "open" ? "warn" : ""}">${icon("car-door")}${esc(winPill)}</span>` : ""}${this._entity("climate") ? `<span class="pill">${icon("thermometer")}${esc(this._t("{temp} inside", {temp: this._display("cabin")}))}</span>` : ""}</div>
+        <div class="hero-bottom"><span>${esc(this._t("Vehicle snapshot"))}</span><span>${esc(this._age(this._entity("updated")?.state))}</span></div></aside>`;
     }
     _coverPanel(key, title, openLabel) {
       if (!this._entity(key) || !this._features(key,3)) return "";
-      return `<div class="panel"><div class="row"><h3>${esc(title)}</h3><span class="state">${esc(this._human(key))}</span></div><div class="inline-actions">${this._features(key,1) ? this._btn(openLabel,"",this._action(key,"cover.open_cover",{},openLabel + " " + title.toLowerCase(),true),{small:true}) : ""}${this._features(key,2) ? this._btn("Close","",this._action(key,"cover.close_cover",{},"Close " + title.toLowerCase()),{small:true}) : ""}</div>${key === "windows" ? '<p class="note">Ventilation and close. Full opening is not exposed by this integration.</p>' : ""}</div>`;
+      return `<div class="panel"><div class="row"><h3>${esc(this._t(title))}</h3><span class="state">${esc(this._human(key))}</span></div><div class="inline-actions">${this._features(key,1) ? this._btn(this._t(openLabel),"",this._action(key,"cover.open_cover",{},this._t(`${openLabel} {name}`, {name: this._t(title.toLowerCase())}),true),{small:true}) : ""}${this._features(key,2) ? this._btn(this._t("Close"),"",this._action(key,"cover.close_cover",{},this._t("Close {name}", {name: this._t(title.toLowerCase())})),{small:true}) : ""}</div>${key === "windows" ? `<p class="note">${esc(this._t("Ventilation and close. Full opening is not exposed by this integration."))}</p>` : ""}</div>`;
     }
     _switchPanel(key, title) {
       if (!this._entity(key)) return "";
-      return `<div class="panel"><div class="row"><h3>${esc(title)}</h3><span class="state">${esc(this._human(key))}</span></div><div class="inline-actions">${["on","off"].map(s=>this._btn(s === "on" ? "On" : "Off","",this._action(key,`switch.turn_${s}`,{},`${title} ${s}`),{small:true,active:this._state(key)===s})).join("")}</div></div>`;
+      const tTitle = this._t(title);
+      return `<div class="panel"><div class="row"><h3>${esc(tTitle)}</h3><span class="state">${esc(this._human(key))}</span></div><div class="inline-actions">${["on","off"].map(s=>this._btn(this._t(s === "on" ? "On" : "Off"),"",this._action(key,`switch.turn_${s}`,{},`${tTitle} ${this._t(s === "on" ? "On" : "Off").toLowerCase()}`),{small:true,active:this._state(key)===s})).join("")}</div></div>`;
     }
     _controls() {
       if (this.config.compact !== false) return this._compactControls();
       const locked = this._state("lock"), c = this._entity("climate"), buttons = [];
-      if (this._entity("lock")) buttons.push(this._btn(locked === "locked" ? "Unlock" : locked === "unlocked" ? "Lock" : "Door lock",locked === "locked" ? "lock-outline" : "lock-open-outline",this._action("lock",locked === "locked" ? "lock.unlock" : "lock.lock",{},locked === "locked" ? "Unlock doors" : "Lock doors",locked === "locked"),{disabled:!["locked","unlocked"].includes(locked),caption:this._human("lock")}));
-      if (c) buttons.push(this._btn(c.state === "off" ? "A/C on" : "A/C off","air-conditioner",this._action("climate",c.state === "off" ? "climate.turn_on" : "climate.turn_off",{},"Air conditioning"),{active:known(c)&&c.state!=="off",disabled:!known(c)||!Number(c.attributes.supported_features),caption:this._display("cabin")}));
-      for (const [key,label,glyph] of [["horn","Horn","bullhorn-outline"],["flash","Flash lights","car-light-high"],["wake","Wake vehicle","power"],["refresh","Refresh data","refresh"]]) if (this._entity(key)) buttons.push(this._btn(label,glyph,this._action(key,"button.press",{},label,key === "horn"||key === "wake"),{soft:key === "wake"||key === "refresh"}));
-      return `<div class="section-head"><h3>Quick controls</h3><span class="muted">${esc(this._state("charge_state", ""))}</span></div><div class="actions">${buttons.join("")}</div><div class="section-head"><h3>Access</h3></div>${this._coverPanel("trunk","Trunk","Open")}${this._coverPanel("windows","Windows","Vent")}${this._coverPanel("charge_port","Charge port","Open")}<div class="section-head"><h3>Lights & security</h3></div>${this._switchPanel("parking_lights","Parking lights")}${this._switchPanel("guard","X-Guard")}`;
+      if (this._entity("lock")) buttons.push(this._btn(this._t(locked === "locked" ? "Unlock" : locked === "unlocked" ? "Lock" : "Door lock"),locked === "locked" ? "lock-outline" : "lock-open-outline",this._action("lock",locked === "locked" ? "lock.unlock" : "lock.lock",{},this._t(locked === "locked" ? "Unlock doors" : "Lock doors"),locked === "locked"),{disabled:!["locked","unlocked"].includes(locked),caption:this._human("lock")}));
+      if (c) buttons.push(this._btn(this._t(c.state === "off" ? "A/C on" : "A/C off"),"air-conditioner",this._action("climate",c.state === "off" ? "climate.turn_on" : "climate.turn_off",{},this._t("Air conditioning")),{active:known(c)&&c.state!=="off",disabled:!known(c)||!Number(c.attributes.supported_features),caption:this._display("cabin")}));
+      for (const [key,label,glyph] of [["horn","Horn","bullhorn-outline"],["flash","Flash lights","car-light-high"],["wake","Wake vehicle","power"],["refresh","Refresh data","refresh"]]) if (this._entity(key)) buttons.push(this._btn(this._t(label),glyph,this._action(key,"button.press",{},this._t(label),key === "horn"||key === "wake"),{soft:key === "wake"||key === "refresh"}));
+      return `<div class="section-head"><h3>${esc(this._t("Quick controls"))}</h3><span class="muted">${esc(this._t(this._state("charge_state", "")))}</span></div><div class="actions">${buttons.join("")}</div><div class="section-head"><h3>${esc(this._t("Access"))}</h3></div>${this._coverPanel("trunk","Trunk","Open")}${this._coverPanel("windows","Windows","Vent")}${this._coverPanel("charge_port","Charge port","Open")}<div class="section-head"><h3>${esc(this._t("Lights & security"))}</h3></div>${this._switchPanel("parking_lights","Parking lights")}${this._switchPanel("guard","X-Guard")}`;
     }
     _panelButton(key,label,glyph) {
-      return `<button class="action" type="button" data-panel="${key}" ${this._busy||!this._available(key)?"disabled":""}>${icon(glyph)}<span>${esc(label)}</span><span class="caption">${esc(this._human(key))}</span></button>`;
+      return `<button class="action" type="button" data-panel="${key}" ${this._busy||!this._available(key)?"disabled":""}>${icon(glyph)}<span>${esc(this._t(label))}</span><span class="caption">${esc(this._human(key))}</span></button>`;
     }
     _compactControls() {
       const buttons=[], locked=this._state("lock"), c=this._entity("climate");
-      if(this._entity("lock"))buttons.push(this._btn(locked==="locked"?"Unlock":"Lock",locked==="locked"?"lock-outline":"lock-open-outline",this._action("lock",locked==="locked"?"lock.unlock":"lock.lock",{},locked==="locked"?"Unlock doors":"Lock doors",locked==="locked"),{disabled:!["locked","unlocked"].includes(locked),caption:this._human("lock")}));
+      if(this._entity("lock"))buttons.push(this._btn(this._t(locked==="locked"?"Unlock":"Lock"),locked==="locked"?"lock-outline":"lock-open-outline",this._action("lock",locked==="locked"?"lock.unlock":"lock.lock",{},this._t(locked==="locked"?"Unlock doors":"Lock doors"),locked==="locked"),{disabled:!["locked","unlocked"].includes(locked),caption:this._human("lock")}));
       for(const[key,label,glyph]of [["windows","Windows","car-door"],["trunk","Trunk","car-back"]])if(this._features(key,3))buttons.push(this._panelButton(key,label,glyph));
-      if(c)buttons.push(this._btn(c.state==="off"?"A/C on":"A/C off","air-conditioner",this._action("climate",c.state==="off"?"climate.turn_on":"climate.turn_off",{},"Air conditioning"),{disabled:!known(c)||!Number(c.attributes.supported_features),active:known(c)&&c.state!=="off"}));
-      for(const[key,label,glyph]of [["horn","Horn","bullhorn-outline"],["flash","Flash lights","car-light-high"]])if(this._entity(key))buttons.push(this._btn(label,glyph,this._action(key,"button.press",{},label,key==="horn")));
+      if(c)buttons.push(this._btn(this._t(c.state==="off"?"A/C on":"A/C off"),"air-conditioner",this._action("climate",c.state==="off"?"climate.turn_on":"climate.turn_off",{},this._t("Air conditioning")),{disabled:!known(c)||!Number(c.attributes.supported_features),active:known(c)&&c.state!=="off"}));
+      for(const[key,label,glyph]of [["horn","Horn","bullhorn-outline"],["flash","Flash lights","car-light-high"]])if(this._entity(key))buttons.push(this._btn(this._t(label),glyph,this._action(key,"button.press",{},this._t(label),key==="horn")));
       for(const[key,label,glyph]of [["parking_lights","Parking lights","car-parking-lights"],["guard","X-Guard","shield-car"]])if(this._entity(key))buttons.push(this._panelButton(key,label,glyph));
-      if(this._entity("refresh"))buttons.push(this._btn("Refresh","refresh",this._action("refresh","button.press",{},"Refresh data")));
+      if(this._entity("refresh"))buttons.push(this._btn(this._t("Refresh"),"refresh",this._action("refresh","button.press",{},this._t("Refresh data"))));
       if(this._features("charge_port",3))buttons.push(this._panelButton("charge_port","Charge port","ev-plug-type2"));
       return `<div class="actions">${buttons.join("")}</div>`;
     }
     _panelContent() {
       const k=this._panel,titles={windows:"Windows",trunk:"Trunk",charge_port:"Charge port",parking_lights:"Parking lights",guard:"X-Guard"};
-      return `<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-label="${titles[k]}"><div class="row"><h3>${titles[k]}</h3><span class="state">${esc(this._human(k))}</span></div>${k==="parking_lights"||k==="guard"?this._switchPanel(k,titles[k]):this._coverPanel(k,titles[k],k==="windows"?"Vent":"Open")}<div class="inline-actions"><button class="small" type="button" data-panel-close>Done</button></div></div></div>`;
+      return `<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-label="${esc(this._t(titles[k]))}"><div class="row"><h3>${esc(this._t(titles[k]))}</h3><span class="state">${esc(this._human(k))}</span></div>${k==="parking_lights"||k==="guard"?this._switchPanel(k,titles[k]):this._coverPanel(k,titles[k],k==="windows"?"Vent":"Open")}<div class="inline-actions"><button class="small" type="button" data-panel-close>${esc(this._t("Done"))}</button></div></div></div>`;
     }
     _levels(key, label, kind) {
       const e = this._entity(key); if (!e) return "";
       const opts = Array.isArray(e.attributes.options) ? e.attributes.options : [];
-      return `<div class="seat-kind">${icon(kind === "vent" ? "fan" : "heat-wave")}${esc(label)} <span>${esc(this._human(key))}</span></div><div class="levels">${opts.map((option,i)=>{
-        const id=String(this._actions.size);this._actions.set(id,this._action(key,"select.select_option",{option},label));
-        return `<button type="button" class="level ${kind || ""}" data-action="${id}" aria-label="${esc(label + ": " + option)}" aria-pressed="${e.state===option}" ${this._busy||!this._available(key)?"disabled":""}>${esc(i===0&&/^off$/i.test(option)?"Off":opts.length<=4?option.replace(/^(Heat|Ventilation) /,""):option)}</button>`;
+      const tLabel = this._t(label);
+      return `<div class="seat-kind">${icon(kind === "vent" ? "fan" : "heat-wave")}${esc(tLabel)} <span>${esc(this._human(key))}</span></div><div class="levels">${opts.map((option,i)=>{
+        const id=String(this._actions.size);this._actions.set(id,this._action(key,"select.select_option",{option},tLabel));
+        return `<button type="button" class="level ${kind || ""}" data-action="${id}" aria-label="${esc(tLabel + ": " + this._t(option))}" aria-pressed="${e.state===option}" ${this._busy||!this._available(key)?"disabled":""}>${esc(i===0&&/^off$/i.test(option)?this._t("Off"):opts.length<=4?option.replace(/^(Heat|Ventilation) /,""):this._t(option))}</button>`;
       }).join("")}</div>`;
     }
     _temperatureExtremes() {
@@ -598,10 +702,10 @@
     _climateModes() {
       const modes=CLIMATE_MODES.filter(([key])=>this._entity(key));
       if(!modes.length)return "";
-      return `<div class="section-head"><h3>Climate modes</h3></div><div class="actions mode-grid">${modes.map(([key,label,glyph])=>{
-        const e=this._entity(key),on=e.state==="on",writable=e.attributes.control_allowed!==false;
-        const a=this._action(key,on?"switch.turn_off":"switch.turn_on",{},`${on?"Stop":"Start"} ${label}`,!on);
-        return `<div class="mode${key==="pet_mode"?" pet":""}">${this._btn(label,glyph,a,{active:on,pressed:known(e),caption:this._human(key),disabled:!writable})}${!known(e)?this._btn("Stop","",this._action(key,"switch.turn_off",{},`Stop ${label}`),{small:true,disabled:!writable}):""}</div>`;
+      return `<div class="section-head"><h3>${esc(this._t("Climate modes"))}</h3></div><div class="actions mode-grid">${modes.map(([key,label,glyph])=>{
+        const e=this._entity(key),on=e.state==="on",writable=e.attributes.control_allowed!==false,tLabel=this._t(label);
+        const a=this._action(key,on?"switch.turn_off":"switch.turn_on",{},this._t(on?"Stop {label}":"Start {label}",{label:tLabel}),!on);
+        return `<div class="mode${key==="pet_mode"?" pet":""}">${this._btn(tLabel,glyph,a,{active:on,pressed:known(e),caption:this._human(key),disabled:!writable})}${!known(e)?this._btn(this._t("Stop"),"",this._action(key,"switch.turn_off",{},this._t("Stop {label}",{label:tLabel})),{small:true,disabled:!writable}):""}</div>`;
       }).join("")}</div>`;
     }
     _scheduleRecords() {
@@ -633,40 +737,40 @@
       const writable=!!(Number(this._entity("climate")?.attributes.supported_features)&128);
       const zone=this._hass.config?.time_zone||"Home Assistant time";
       const records=this._scheduleRecords();
-      return `<div class="panel schedules"><div class="row"><h3>A/C schedules</h3>${this._btn("Refresh","refresh",this._scheduleAction("list"),{small:true,disabled:!writable})}</div><p class="note">Times use ${esc(zone)}. Starts A/C using the vehicle’s saved settings. No days selected means run once.</p>${records.length?records.map(item=>`<div class="schedule-record"><div><strong>${esc(item.start_time||"Unknown time")}</strong> · ${item.is_valid?"Enabled":"Disabled"}<div class="note">${esc(item.days?.length?item.days.join(", "):"Once")}${item.action_type&&item.action_type!=="AIR_CONDITION_OPEN"?` · ${esc(item.action_type)}`:""}</div></div><div class="inline-actions"><button type="button" class="small" data-schedule-edit="${esc(item.appointment_id)}" ${!writable||this._busy?"disabled":""}>Edit</button>${this._btn("Delete","delete-outline",this._scheduleAction("delete",item),{small:true,disabled:!writable})}</div></div>`).join(""):'<p class="note">No schedules reported.</p>'}<div class="schedule-form"><h3>${draft.appointment_id!==undefined?"Edit schedule":"New schedule"}</h3><label class="select-row">Start time<input type="time" data-schedule-field="start_time" aria-label="Schedule start time" value="${esc(draft.start_time)}" ${!writable||this._busy?"disabled":""}></label><div class="schedule-days">${["Mon","Tue","Wed","Thu","Fri","Sat","Sun"].map((day,i)=>`<label><input type="checkbox" data-schedule-day="${i+1}" ${draft.days.includes(i+1)?"checked":""} ${!writable||this._busy?"disabled":""}>${day}</label>`).join("")}</div><label class="select-row">Enabled<input type="checkbox" data-schedule-field="enabled" ${draft.enabled?"checked":""} ${!writable||this._busy?"disabled":""}></label><div class="inline-actions">${this._btn(draft.appointment_id!==undefined?"Save":"Create","calendar-plus",this._scheduleAction("save"),{small:true,disabled:!writable})}${draft.appointment_id!==undefined?'<button type="button" class="small" data-schedule-reset>Cancel edit</button>':""}</div></div></div>`;
+      return `<div class="panel schedules"><div class="row"><h3>${esc(this._t("A/C schedules"))}</h3>${this._btn(this._t("Refresh"),"refresh",this._scheduleAction("list"),{small:true,disabled:!writable})}</div><p class="note">${esc(this._t("Times use {zone}. Starts A/C using the vehicle’s saved settings. No days selected means run once.",{zone}))}</p>${records.length?records.map(item=>`<div class="schedule-record"><div><strong>${esc(item.start_time||this._t("Unknown time"))}</strong> · ${esc(this._t(item.is_valid?"Enabled":"Disabled"))}<div class="note">${esc(item.days?.length?item.days.map(d=>this._t(d)).join(", "):this._t("Once"))}${item.action_type&&item.action_type!=="AIR_CONDITION_OPEN"?` · ${esc(item.action_type)}`:""}</div></div><div class="inline-actions"><button type="button" class="small" data-schedule-edit="${esc(item.appointment_id)}" ${!writable||this._busy?"disabled":""}>${esc(this._t("Edit"))}</button>${this._btn(this._t("Delete"),"delete-outline",this._scheduleAction("delete",item),{small:true,disabled:!writable})}</div></div>`).join(""):'<p class="note">'+esc(this._t("No schedules reported."))+'</p>'}<div class="schedule-form"><h3>${esc(this._t(draft.appointment_id!==undefined?"Edit schedule":"New schedule"))}</h3><label class="select-row">${esc(this._t("Start time"))}<input type="time" data-schedule-field="start_time" aria-label="${esc(this._t("Start time"))}" value="${esc(draft.start_time)}" ${!writable||this._busy?"disabled":""}></label><div class="schedule-days">${["Mon","Tue","Wed","Thu","Fri","Sat","Sun"].map((day,i)=>`<label><input type="checkbox" data-schedule-day="${i+1}" ${draft.days.includes(i+1)?"checked":""} ${!writable||this._busy?"disabled":""}>${esc(this._t(day))}</label>`).join("")}</div><label class="select-row">${esc(this._t("Enabled"))}<input type="checkbox" data-schedule-field="enabled" ${draft.enabled?"checked":""} ${!writable||this._busy?"disabled":""}></label><div class="inline-actions">${this._btn(this._t(draft.appointment_id!==undefined?"Save":"Create"),"calendar-plus",this._scheduleAction("save"),{small:true,disabled:!writable})}${draft.appointment_id!==undefined?`<button type="button" class="small" data-schedule-reset>${esc(this._t("Cancel edit"))}</button>`:""}</div></div></div>`;
     }
 
     _climate() {
       const e = this._entity("climate"); let main = "";
       if (e) {
         const t=numeric(e.attributes.temperature), min=numeric(e.attributes.min_temp), max=numeric(e.attributes.max_temp), step=numeric(e.attributes.target_temp_step)||.5, writable=this._available("climate")&&!!Number(e.attributes.supported_features);
-        const targetBtn=(delta,label)=>{ const id=String(this._actions.size);const value=t===null?null:Math.max(min,Math.min(max,min+Math.round((t+delta-min)/step)*step));this._actions.set(id,this._action("climate","climate.set_temperature",{temperature:value},"Set temperature"));return `<button class="round" type="button" data-action="${id}" aria-label="${label}" ${!writable||this._busy||t===null||min===null||max===null||(delta>0&&t>=max)||(delta<0&&t<=min)?"disabled":""}>${delta<0?"−":"+"}</button>`;};
+        const targetBtn=(delta,label)=>{ const id=String(this._actions.size);const value=t===null?null:Math.max(min,Math.min(max,min+Math.round((t+delta-min)/step)*step));this._actions.set(id,this._action("climate","climate.set_temperature",{temperature:value},this._t("Set temperature")));return `<button class="round" type="button" data-action="${id}" aria-label="${esc(this._t(label))}" ${!writable||this._busy||t===null||min===null||max===null||(delta>0&&t>=max)||(delta<0&&t<=min)?"disabled":""}>${delta<0?"−":"+"}</button>`;};
         const special=Object.entries(this._temperatureExtremes()).find(([,value])=>Math.abs((t??NaN)-value)<.001)?.[0];
-        main=`<div class="panel"><div class="row"><div><h3>Cabin climate</h3><span class="muted">Inside ${esc(this._display("cabin"))} · Outside ${esc(this._display("outside"))}</span></div>${this._btn(e.state==="off"?"Start":"Stop","power",this._action("climate",e.state==="off"?"climate.turn_on":"climate.turn_off",{},"Air conditioning"),{small:true,active:known(e)&&e.state!=="off",disabled:!writable||!known(e)})}</div><div class="climate-target">${targetBtn(-step,"Decrease target temperature")}<div><div class="temperature"><input class="temperature-input" type="${special?"text":"number"}" data-key="temperature" aria-label="Target temperature" min="${min??16}" max="${max??32}" step="${step}" value="${special??t??""}" placeholder="—" ${!writable||this._busy||!(Number(e.attributes.supported_features)&1)?"disabled":""}><small>${special?"":esc(this._hass.config?.unit_system?.temperature || "°C")}</small></div><div class="temperature-label">Target temperature</div></div>${targetBtn(step,"Increase target temperature")}</div>${this._temperatureShortcuts(writable)}${this._climateSelect("fan_mode","Fan speed",e.attributes.fan_modes,e.attributes.fan_mode,writable&&!!(Number(e.attributes.supported_features)&8))}${this._frontDefrost(writable)}</div>`;
+        main=`<div class="panel"><div class="row"><div><h3>${esc(this._t("Cabin climate"))}</h3><span class="muted">${esc(this._t("Inside {inside} · Outside {outside}",{inside:this._display("cabin"),outside:this._display("outside")}))}</span></div>${this._btn(this._t(e.state==="off"?"Start":"Stop"),"power",this._action("climate",e.state==="off"?"climate.turn_on":"climate.turn_off",{},this._t("Air conditioning")),{small:true,active:known(e)&&e.state!=="off",disabled:!writable||!known(e)})}</div><div class="climate-target">${targetBtn(-step,"Decrease target temperature")}<div><div class="temperature"><input class="temperature-input" type="${special?"text":"number"}" data-key="temperature" aria-label="${esc(this._t("Target temperature"))}" min="${min??16}" max="${max??32}" step="${step}" value="${special??t??""}" placeholder="—" ${!writable||this._busy||!(Number(e.attributes.supported_features)&1)?"disabled":""}><small>${special?"":esc(this._hass.config?.unit_system?.temperature || "°C")}</small></div><div class="temperature-label">${esc(this._t("Target temperature"))}</div></div>${targetBtn(step,"Increase target temperature")}</div>${this._temperatureShortcuts(writable)}${this._climateSelect("fan_mode","Fan speed",e.attributes.fan_modes,e.attributes.fan_mode,writable&&!!(Number(e.attributes.supported_features)&8))}${this._frontDefrost(writable)}</div>`;
       }
       const seats=SEATS.filter(([seat])=>this._entity(`${seat}_heating`)||this._entity(`${seat}_ventilation`));
-      const schedule=this._entity("schedules")?`<div class="section-head"><h3>Planning</h3><button type="button" class="small" data-schedule-toggle aria-expanded="${!!this._showSchedules}">Schedule</button></div>${this._schedules()}`:"";
-      return main + this._climateModes() + schedule + (seats.length?`<div class="section-head"><h3>Seat comfort</h3><span class="muted">Measured levels</span></div><div class="seats">${seats.map(([seat,label])=>`<div class="panel seat"><div class="seat-title">${icon("car-seat")}${label}</div>${this._levels(`${seat}_heating`,label+" heat","heat")}${this._levels(`${seat}_ventilation`,label+" ventilation","vent")}</div>`).join("")}</div>`:"")+(this._entity("steering")?`<div class="section-head"><h3>Steering wheel</h3>${icon("steering")}</div><div class="panel">${this._levels("steering","Steering wheel heat","heat")}</div>`:"") || '<div class="empty">No climate or seat entities available.</div>';
+      const schedule=this._entity("schedules")?`<div class="section-head"><h3>${esc(this._t("Planning"))}</h3><button type="button" class="small" data-schedule-toggle aria-expanded="${!!this._showSchedules}">${esc(this._t("Schedule"))}</button></div>${this._schedules()}`:"";
+      return main + this._climateModes() + schedule + (seats.length?`<div class="section-head"><h3>${esc(this._t("Seat comfort"))}</h3><span class="muted">${esc(this._t("Measured levels"))}</span></div><div class="seats">${seats.map(([seat,label])=>`<div class="panel seat"><div class="seat-title">${icon("car-seat")}${esc(this._t(label))}</div>${this._levels(`${seat}_heating`,label+" heat","heat")}${this._levels(`${seat}_ventilation`,label+" ventilation","vent")}</div>`).join("")}</div>`:"")+(this._entity("steering")?`<div class="section-head"><h3>${esc(this._t("Steering wheel"))}</h3>${icon("steering")}</div><div class="panel">${this._levels("steering","Steering wheel heat","heat")}</div>`:"") || `<div class="empty">${esc(this._t("No climate or seat entities available."))}</div>`;
     }
     _frontDefrost(writable) {
       const e=this._entity("climate"),options=e?.attributes.preset_modes;
       if(!Array.isArray(options)||!options.includes("none")||!options.includes("defrost"))return "";
       const value=e.attributes.preset_mode,on=value==="defrost",measured=known(e)&&["none","defrost"].includes(value);
-      const button=(enabled)=>this._btn(enabled?"Turn on":"Turn off","car-defrost-front",this._action("climate","climate.set_preset_mode",{preset_mode:enabled?"defrost":"none"},`${enabled?"Start":"Stop"} windscreen defroster`),{small:true,active:measured&&on,pressed:measured,disabled:!writable||!(Number(e.attributes.supported_features)&16)});
-      return `<div class="select-row"><span>Windscreen defroster <span class="muted">${measured?(on?"On":"Off"):"Unknown"}</span></span><div class="inline-actions">${button(measured?!on:true)}${!measured?button(false):""}</div></div>`;
+      const button=(enabled)=>this._btn(this._t(enabled?"Turn on":"Turn off"),"car-defrost-front",this._action("climate","climate.set_preset_mode",{preset_mode:enabled?"defrost":"none"},this._t(`${enabled?"Start":"Stop"} windscreen defroster`)),{small:true,active:measured&&on,pressed:measured,disabled:!writable||!(Number(e.attributes.supported_features)&16)});
+      return `<div class="select-row"><span>${esc(this._t("Windscreen defroster"))} <span class="muted">${esc(measured?this._t(on?"On":"Off"):this._t("Unknown"))}</span></span><div class="inline-actions">${button(measured?!on:true)}${!measured?button(false):""}</div></div>`;
     }
     _climateSelect(key,label,options,value,enabled) {
       if (!Array.isArray(options)||!options.length) return "";
-      return `<label class="select-row">${esc(label)}<select data-key="${key}" ${this._busy||!enabled?"disabled":""}><option value="" disabled ${!options.includes(value)?"selected":""}>Unknown</option>${options.map(o=>`<option value="${esc(o)}" ${o===value?"selected":""}>${esc(o==="none"?"Off":o==="defrost"?"Defrost":o)}</option>`).join("")}</select></label>`;
+      return `<label class="select-row">${esc(this._t(label))}<select data-key="${key}" ${this._busy||!enabled?"disabled":""}><option value="" disabled ${!options.includes(value)?"selected":""}>${esc(this._t("Unknown"))}</option>${options.map(o=>`<option value="${esc(o)}" ${o===value?"selected":""}>${esc(o==="none"?this._t("Off"):o==="defrost"?this._t("Defrost"):o)}</option>`).join("")}</select></label>`;
     }
     _charging() {
       const e=this._entity("charge_limit"), value=numeric(e?.state), a=e?.attributes||{}, min=numeric(a.min), max=numeric(a.max), step=numeric(a.step);
       const valid=known(e)&&value!==null&&min!==null&&max!==null&&step!==null&&step>0;
-      return `<div class="section-head"><h3>Charging</h3><span class="muted">${esc(this._state("charge_state"))}</span></div><div class="metrics"><div class="metric"><span class="muted">Battery</span><div class="metric-value">${esc(this._display("battery"))}</div></div><div class="metric"><span class="muted">Charge power</span><div class="metric-value">${esc(this._display("charge_power",1))}</div></div></div>${e?`<div class="panel" style="margin-top:12px"><div class="row"><h3>Charge limit</h3><div class="charge-value" data-limit-preview>${value===null?"—":esc(value)}<small> %</small></div></div><input type="range" data-key="charge_limit" aria-label="Charge limit" min="${min??0}" max="${max??100}" step="${step??1}" value="${value??min??0}" ${!valid||!this._available("charge_limit")||this._busy?"disabled":""}><div class="range-labels"><span>${min??"—"}%</span><span>Release to apply</span><span>${max??"—"}%</span></div></div>`:""}${this._switchPanel("charging","Charging control")}<p class="note">Start requires a connected charger and vehicle readiness. This controls the car; your evcc charging plan stays managed by evcc.</p>${this._coverPanel("charge_port","Charge port","Open")}<div class="status-list">${this._statusRow("plugged_in","Cable",{"on":"Connected","off":"Disconnected"})}${this._statusRow("charge_time","Time remaining")}</div>`;
+      return `<div class="section-head"><h3>${esc(this._t("Charging"))}</h3><span class="muted">${esc(this._t(this._state("charge_state")))}</span></div><div class="metrics"><div class="metric"><span class="muted">${esc(this._t("Battery"))}</span><div class="metric-value">${esc(this._display("battery"))}</div></div><div class="metric"><span class="muted">${esc(this._t("Charge power"))}</span><div class="metric-value">${esc(this._display("charge_power",1))}</div></div></div>${e?`<div class="panel" style="margin-top:12px"><div class="row"><h3>${esc(this._t("Charge limit"))}</h3><div class="charge-value" data-limit-preview>${value===null?"—":esc(value)}<small> %</small></div></div><input type="range" data-key="charge_limit" aria-label="${esc(this._t("Charge limit"))}" min="${min??0}" max="${max??100}" step="${step??1}" value="${value??min??0}" ${!valid||!this._available("charge_limit")||this._busy?"disabled":""}><div class="range-labels"><span>${min??"—"}%</span><span>${esc(this._t("Release to apply"))}</span><span>${max??"—"}%</span></div></div>`:""}${this._switchPanel("charging","Charging control")}<p class="note">${esc(this._t("Start requires a connected charger and vehicle readiness. This controls the car; your evcc charging plan stays managed by evcc."))}</p>${this._coverPanel("charge_port","Charge port","Open")}<div class="status-list">${this._statusRow("plugged_in","Cable",{"on":"Connected","off":"Disconnected"})}${this._statusRow("charge_time","Time remaining")}</div>`;
     }
-    _statusRow(key,label,map) {if(!this._entity(key))return "";return `<div class="row"><span>${esc(label)}</span><span class="state">${esc(map?map[this._state(key)]||"Unknown":this._display(key,1))}</span></div>`;}
+    _statusRow(key,label,map) {if(!this._entity(key))return "";return `<div class="row"><span>${esc(this._t(label))}</span><span class="state">${esc(map?this._t(map[this._state(key)]||"Unknown"):this._display(key,1))}</span></div>`;}
     _status() {
-      return `<div class="section-head"><h3>Vehicle status</h3><span class="muted">${esc(this._display("odometer"))}</span></div><div class="panel status-list">${this._statusRow("lock","Door lock",{locked:"Locked",unlocked:"Unlocked"})}${[["driver_door","Driver door"],["passenger_door","Passenger door"],["rear_left_door","Rear left door"],["rear_right_door","Rear right door"],["bonnet","Bonnet"]].map(([k,l])=>this._statusRow(k,l,{on:"Open",off:"Closed"})).join("")}${this._statusRow("trunk","Trunk")}${this._statusRow("windows","Windows")}${this._statusRow("cabin","Cabin temperature")}${this._statusRow("outside","Outside temperature")}</div><div class="section-head"><h3>Tyre pressures</h3><span class="muted">Latest reported</span></div><div class="tyres">${[["tyre_fl","Front left"],["tyre_fr","Front right"],["tyre_rl","Rear left"],["tyre_rr","Rear right"]].filter(([k])=>this._entity(k)).map(([k,l])=>`<div class="tyre"><small>${l}</small><strong>${esc(this._display(k,this._entity(k)?.attributes.unit_of_measurement === "bar" ? 2 : 1))}</strong></div>`).join("")}</div><div class="panel status-list" style="margin-top:12px">${this._statusRow("software","Software")}<div class="row"><span>Vehicle snapshot</span><span class="state">${esc(this._age(this._entity("updated")?.state))}</span></div></div><div class="inline-actions">${this._entity("wake")?this._btn("Wake vehicle","power",this._action("wake","button.press",{},"Wake vehicle",true),{small:true}):""}</div>`;
+      return `<div class="section-head"><h3>${esc(this._t("Vehicle status"))}</h3><span class="muted">${esc(this._display("odometer"))}</span></div><div class="panel status-list">${this._statusRow("lock","Door lock",{locked:"Locked",unlocked:"Unlocked"})}${[["driver_door","Driver door"],["passenger_door","Passenger door"],["rear_left_door","Rear left door"],["rear_right_door","Rear right door"],["bonnet","Bonnet"]].map(([k,l])=>this._statusRow(k,l,{on:"Open",off:"Closed"})).join("")}${this._statusRow("trunk","Trunk")}${this._statusRow("windows","Windows")}${this._statusRow("cabin","Cabin temperature")}${this._statusRow("outside","Outside temperature")}</div><div class="section-head"><h3>${esc(this._t("Tyre pressures"))}</h3><span class="muted">${esc(this._t("Latest reported"))}</span></div><div class="tyres">${[["tyre_fl","Front left"],["tyre_fr","Front right"],["tyre_rl","Rear left"],["tyre_rr","Rear right"]].filter(([k])=>this._entity(k)).map(([k,l])=>`<div class="tyre"><small>${esc(this._t(l))}</small><strong>${esc(this._display(k,this._entity(k)?.attributes.unit_of_measurement === "bar" ? 2 : 1))}</strong></div>`).join("")}</div><div class="panel status-list" style="margin-top:12px">${this._statusRow("software","Software")}<div class="row"><span>${esc(this._t("Vehicle snapshot"))}</span><span class="state">${esc(this._age(this._entity("updated")?.state))}</span></div></div><div class="inline-actions">${this._entity("wake")?this._btn(this._t("Wake vehicle"),"power",this._action("wake","button.press",{},this._t("Wake vehicle"),true),{small:true}):""}</div>`;
     }
     _navigate() {
       const available = !!this._hass.services?.xpeng?.send_navigation;
@@ -679,39 +783,39 @@
       const location = latitude === null || longitude === null
         ? '<span class="route-coords">Not reported yet</span>'
         : `<span class="route-coords">${latitude.toFixed(5)}, ${longitude.toFixed(5)}</span><a class="map-link" href="${esc(this._mapsHref(latitude, longitude))}" target="_blank" rel="noreferrer">Open in Google Maps</a>`;
-      return `<div class="section-head"><h3>Navigation</h3><div class="section-actions"><span class="muted">${available ? "Destination push" : "Integration update required"}</span><button class="small" type="button" data-nav-refresh>Refresh</button></div></div>
-        <div class="panel"><div class="nav-current"><div><h3>Car position</h3>${location}</div>${latitude !== null && longitude !== null ? '<div class="inline-actions"><button class="small" type="button" data-nav-copy-location>Copy link</button><button class="small" type="button" data-nav-location>Use as destination</button></div>' : ""}</div></div>
+      return `<div class="section-head"><h3>${esc(this._t("Navigation"))}</h3><div class="section-actions"><span class="muted">${esc(this._t(available ? "Destination push" : "Integration update required"))}</span><button class="small" type="button" data-nav-refresh>${esc(this._t("Refresh"))}</button></div></div>
+        <div class="panel"><div class="nav-current"><div><h3>${esc(this._t("Car position"))}</h3>${latitude === null || longitude === null ? `<span class="route-coords">${esc(this._t("Not reported yet"))}</span>` : `<span class="route-coords">${latitude.toFixed(5)}, ${longitude.toFixed(5)}</span><a class="map-link" href="${esc(this._mapsHref(latitude, longitude))}" target="_blank" rel="noreferrer">${esc(this._t("Open in Google Maps"))}</a>`}</div>${latitude !== null && longitude !== null ? `<div class="inline-actions"><button class="small" type="button" data-nav-copy-location>${esc(this._t("Copy link"))}</button><button class="small" type="button" data-nav-location>${esc(this._t("Use as destination"))}</button></div>` : ""}</div></div>
         ${this._routeMap(embedKey, latitude, longitude, draft)}
         ${!embedKey ? '<p class="nav-note">Add a Google Maps Embed API <strong>browser</strong> key in the card editor to show a map and route preview. Use a key restricted to this HA URL; do not use the server Places key.</p>' : ""}
-        <div class="panel"><div class="row"><h3>Send a destination</h3><span class="state">${available ? "Ready" : "Unavailable"}</span></div>
+        <div class="panel"><div class="row"><h3>${esc(this._t("Send a destination"))}</h3><span class="state">${esc(this._t(available ? "Ready" : "Unavailable"))}</span></div>
           ${available ? "" : '<p class="nav-note">This integration does not expose <code>xpeng.send_navigation</code>. Update the integration so the service is available.</p>'}
           <div class="nav-form">
-            <div class="nav-search"><label class="nav-field">Destination name or search<input type="text" data-nav-field="name" value="${esc(draft.name)}" placeholder="Work or Coles Alexandria" enterkeyhint="search" autocomplete="off"></label><button class="small" type="button" data-nav-search>${inline ? "Search places" : "Search Google Maps"}</button></div>
-            <label class="nav-field">Google Maps link<input type="text" data-nav-field="link" value="${esc(draft.link)}" placeholder="https://www.google.com/maps/place/..."></label>
-            <div class="nav-actions"><button class="small" type="button" data-nav-fill>Fill from link</button></div>
-            <div class="nav-grid"><label class="nav-field">Latitude<input type="number" step="any" min="-90" max="90" data-nav-field="latitude" value="${esc(draft.latitude)}" placeholder="-33.8688"></label><label class="nav-field">Longitude<input type="number" step="any" min="-180" max="180" data-nav-field="longitude" value="${esc(draft.longitude)}" placeholder="151.2093"></label></div>
-            <label class="nav-field">Label (optional)<input type="text" data-nav-field="label" value="${esc(draft.label)}" placeholder="Home"></label>
-            <div class="nav-actions"><button class="small primary" type="button" data-nav-send ${available ? "" : "disabled"}>Send to car</button><button class="small" type="button" data-nav-save>Save route</button><button class="small" type="button" data-nav-share>Copy share link</button></div>
+            <div class="nav-search"><label class="nav-field">${esc(this._t("Destination name or search"))}<input type="text" data-nav-field="name" value="${esc(draft.name)}" placeholder="Work or Coles Alexandria" enterkeyhint="search" autocomplete="off"></label><button class="small" type="button" data-nav-search>${esc(this._t(inline ? "Search places" : "Search Google Maps"))}</button></div>
+            <label class="nav-field">${esc(this._t("Google Maps link"))}<input type="text" data-nav-field="link" value="${esc(draft.link)}" placeholder="https://www.google.com/maps/place/..."></label>
+            <div class="nav-actions"><button class="small" type="button" data-nav-fill>${esc(this._t("Fill from link"))}</button></div>
+            <div class="nav-grid"><label class="nav-field">${esc(this._t("Latitude"))}<input type="number" step="any" min="-90" max="90" data-nav-field="latitude" value="${esc(draft.latitude)}" placeholder="-33.8688"></label><label class="nav-field">${esc(this._t("Longitude"))}<input type="number" step="any" min="-180" max="180" data-nav-field="longitude" value="${esc(draft.longitude)}" placeholder="151.2093"></label></div>
+            <label class="nav-field">${esc(this._t("Label (optional)"))}<input type="text" data-nav-field="label" value="${esc(draft.label)}" placeholder="Home"></label>
+            <div class="nav-actions"><button class="small primary" type="button" data-nav-send ${available ? "" : "disabled"}>${esc(this._t("Send to car"))}</button><button class="small" type="button" data-nav-save>${esc(this._t("Save route"))}</button><button class="small" type="button" data-nav-share>${esc(this._t("Copy share link"))}</button></div>
           </div>
           ${inline ? '<p class="nav-note">Inline results come from Google Places through the local <code>rest_command.google_places_search</code>; the Google API key stays in <code>secrets.yaml</code>.</p>' : '<p class="nav-note">Search opens Google Maps in a new tab. Pick a place, copy its URL, paste it above and press Fill from link. For inline results, add <code>rest_command.google_places_search</code> and a Google Places API key in <code>secrets.yaml</code> (<code>google_places_api_key</code>).</p>'}
           <p class="nav-note">The share button copies an official <code>google.com/maps/search</code> link, or the place’s Google Maps URL when inline results are used.</p>
           <p class="nav-note">The XPENG cloud accepts one destination, not a full route. The car plans the route from its current position. “Send Address to Vehicle” must be enabled on the touchscreen.</p>
         </div>
-        ${this._places.length ? `<div class="panel" data-places-results><div class="row"><h3>Google Places results</h3><button class="small" type="button" data-places-clear>Clear</button></div>${this._places.map((place, index) => `<div class="route"><div><strong>${esc(place.name)}</strong><span class="route-coords">${esc(place.address)}</span></div><div class="inline-actions"><button class="small" type="button" data-place-use="${index}">Use</button><button class="small" type="button" data-place-share="${index}">Share</button></div></div>`).join("")}</div>` : ""}
-        <div class="panel"><div class="row"><h3>Saved routes</h3><span class="muted">${routes.length}</span></div>
-          ${routes.length ? routes.map(route => `<div class="route"><div><strong>${esc(route.name)}</strong><span class="route-coords">${route.latitude.toFixed(5)}, ${route.longitude.toFixed(5)}${route.pinned ? " · pinned" : ""}</span></div><div class="inline-actions">${this._btn("Send", "navigation-variant-outline", this._navAction(route), {small:true, disabled:!available, alwaysAvailable:true, ariaLabel:`Send ${route.name} to the car`})}<button class="small" type="button" data-route-share="${esc(route.id)}">Copy link</button>${route.pinned ? "" : `<button class="small" type="button" data-route-delete="${esc(route.id)}">Delete</button>`}</div></div>`).join("") : '<p class="nav-note">No saved routes yet. Enter a destination and press “Save route”.</p>'}
+        ${this._places.length ? `<div class="panel" data-places-results><div class="row"><h3>${esc(this._t("Google Places results"))}</h3><button class="small" type="button" data-places-clear>${esc(this._t("Clear"))}</button></div>${this._places.map((place, index) => `<div class="route"><div><strong>${esc(place.name)}</strong><span class="route-coords">${esc(place.address)}</span></div><div class="inline-actions"><button class="small" type="button" data-place-use="${index}">${esc(this._t("Use"))}</button><button class="small" type="button" data-place-share="${index}">${esc(this._t("Share"))}</button></div></div>`).join("")}</div>` : ""}
+        <div class="panel"><div class="row"><h3>${esc(this._t("Saved routes"))}</h3><span class="muted">${routes.length}</span></div>
+          ${routes.length ? routes.map(route => `<div class="route"><div><strong>${esc(route.name)}</strong><span class="route-coords">${route.latitude.toFixed(5)}, ${route.longitude.toFixed(5)}${route.pinned ? " · pinned" : ""}</span></div><div class="inline-actions">${this._btn(this._t("Send"), "navigation-variant-outline", this._navAction(route), {small:true, disabled:!available, alwaysAvailable:true, ariaLabel:`Send ${route.name} to the car`})}<button class="small" type="button" data-route-share="${esc(route.id)}">${esc(this._t("Copy link"))}</button>${route.pinned ? "" : `<button class="small" type="button" data-route-delete="${esc(route.id)}">${esc(this._t("Delete"))}</button>`}</div></div>`).join("") : `<p class="nav-note">${esc(this._t("No saved routes yet. Enter a destination and press “Save route”."))}</p>`}
           <p class="nav-note">Saved routes live in this browser. Pin routes on every device with the card’s <code>routes:</code> YAML option.</p>
         </div>`;
     }
     _render() {
       if (!this.config||!this._hass) return;
       this.toggleAttribute("dark",this.config.theme==="dark"||(this.config.theme!=="light"&&!!this._hass.themes?.darkMode)); this.toggleAttribute("compact",this.config.compact!==false);this._actions.clear();
-      if (!this._prefix()&&!this.config.image_entity&&!Object.keys(this.config.entities).length) { this.shadowRoot.innerHTML=`<style>${css}</style><ha-card><div class="empty">Choose a vehicle image entity or entity_prefix in the card editor. Multiple cars need an explicit selection.</div></ha-card>`;return; }
+      if (!this._prefix()&&!this.config.image_entity&&!Object.keys(this.config.entities).length) { this.shadowRoot.innerHTML=`<style>${css}</style><ha-card><div class="empty">${esc(this._t("Choose a vehicle image entity or entity_prefix in the card editor. Multiple cars need an explicit selection."))}</div></ha-card>`;return; }
       const feedback=this._entity("feedback"), rejected=known(feedback)&&feedback.attributes.code!==undefined&&Number(feedback.attributes.code)!==200;
       const tabs = this.config.navigation ? ["controls","navigate","climate","charging","status"] : ["controls","climate","charging","status"];
       if (!tabs.includes(this._tab)) this._tab = "controls";
       const body=({controls:()=>this._controls(),navigate:()=>this._navigate(),climate:()=>this._climate(),charging:()=>this._charging(),status:()=>this._status()})[this._tab]();
-      this.shadowRoot.innerHTML=`<style>${css}</style><ha-card><div class="layout">${this._hero()}<main class="workspace"><nav class="tabs" role="tablist" aria-label="Vehicle sections">${tabs.map(t=>`<button class="tab" type="button" role="tab" aria-selected="${t===this._tab}" data-tab="${t}">${t[0].toUpperCase()+t.slice(1)}</button>`).join("")}</nav>${this._message?`<div class="notice ${this._message.error?"error":""}" role="status">${esc(this._message.text)}</div>`:""}<section role="tabpanel" aria-label="${this._tab}">${body}</section>${known(feedback)?`<div class="feedback ${rejected?"error":""}">${icon(rejected?"alert-circle-outline":"message-check-outline")}<div>Last vehicle response: ${esc(feedback.state)}<time>${esc(this._age(feedback.last_updated))}</time></div></div>`:""}</main></div>${this._confirmation?`<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-label="Confirm vehicle action"><h3>${esc(this._confirmation.label)}?</h3><p>${esc(this._confirmation.message || "This sends a command to your car.")}</p><div class="inline-actions"><button class="small" type="button" data-cancel>Cancel</button><button class="small primary" type="button" data-confirm>Confirm</button></div></div></div>`:this._panel?this._panelContent():""}</ha-card>`;
+      this.shadowRoot.innerHTML=`<style>${css}</style><ha-card><div class="layout">${this._hero()}<main class="workspace"><nav class="tabs" role="tablist" aria-label="Vehicle sections">${tabs.map(t=>`<button class="tab" type="button" role="tab" aria-selected="${t===this._tab}" data-tab="${t}">${esc(this._t(t[0].toUpperCase()+t.slice(1)))}</button>`).join("")}</nav>${this._message?`<div class="notice ${this._message.error?"error":""}" role="status">${esc(this._message.text)}</div>`:""}<section role="tabpanel" aria-label="${this._tab}">${body}</section>${known(feedback)?`<div class="feedback ${rejected?"error":""}">${icon(rejected?"alert-circle-outline":"message-check-outline")}<div>${esc(this._t("Last vehicle response: {state}",{state:feedback.state}))}<time>${esc(this._age(feedback.last_updated))}</time></div></div>`:""}</main></div>${this._confirmation?`<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-label="Confirm vehicle action"><h3>${esc(this._confirmation.label)}?</h3><p>${esc(this._t(this._confirmation.message || "This sends a command to your car."))}</p><div class="inline-actions"><button class="small" type="button" data-cancel>${esc(this._t("Cancel"))}</button><button class="small primary" type="button" data-confirm>${esc(this._t("Confirm"))}</button></div></div></div>`:this._panel?this._panelContent():""}</ha-card>`;
     }
     getCardSize() { return 9; }
     getGridOptions() { return {columns:12,rows:"auto",min_columns:6}; }
