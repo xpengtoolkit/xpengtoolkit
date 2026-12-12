@@ -392,6 +392,10 @@
     /* ── render ── */
 
     _render() {
+      if (this._map) {
+        try { this._map.remove(); } catch (err) { /* already detached */ }
+        this._map = null;
+      }
       const meta = this._meta || {};
       const body = !meta.enabled ? this._disabled()
         : this._detail ? this._detailView()
@@ -406,6 +410,7 @@
           <footer>Local data · recorded by xpengtk${meta.version ? ` v${esc(meta.version)}` : ""}${meta.recorder?.samples !== undefined ? ` · ${num(meta.recorder.samples)} samples` : ""}</footer>
         </div>`;
       this._bind();
+      this._renderMap();
     }
 
     _header() {
@@ -819,6 +824,77 @@
         </section>`;
     }
 
+    async _ensureLeaflet() {
+      if (!window.L) {
+        if (!this.constructor._leafletLoad) {
+          this.constructor._leafletLoad = new Promise((resolve, reject) => {
+            const script = document.createElement("script");
+            script.src = "/xpeng/vendor/leaflet/leaflet.js";
+            script.async = true;
+            script.onload = () => resolve();
+            script.onerror = () => reject(new Error("Leaflet failed to load"));
+            document.head.appendChild(script);
+          });
+        }
+        await this.constructor._leafletLoad;
+      }
+      if (!this.constructor._leafletCss) {
+        const response = await fetch("/xpeng/vendor/leaflet/leaflet.css");
+        if (!response.ok) throw new Error("Leaflet CSS failed to load");
+        this.constructor._leafletCss = await response.text();
+      }
+      if (!this.shadowRoot.querySelector("style[data-leaflet]")) {
+        const style = document.createElement("style");
+        style.dataset.leaflet = "1";
+        style.textContent = this.constructor._leafletCss;
+        this.shadowRoot.appendChild(style);
+      }
+    }
+
+    _showMapFallback() {
+      const map = this.shadowRoot.querySelector("[data-map]");
+      const fallback = this.shadowRoot.querySelector("[data-map-fallback]");
+      if (map) map.hidden = true;
+      if (fallback) fallback.hidden = false;
+    }
+
+    _renderMap() {
+      const container = this.shadowRoot.querySelector("[data-map]");
+      const trip = this._detail && this._detail.data;
+      const track = (trip && trip.track) || [];
+      if (!container || track.length < 2) return;
+      this._ensureLeaflet()
+        .then(() => {
+          if (!this.shadowRoot.contains(container)) return;
+          const points = track
+            .map((point) => [Number(point.lat), Number(point.lon)])
+            .filter((point) => Number.isFinite(point[0]) && Number.isFinite(point[1]));
+          if (points.length < 2) throw new Error("no usable coordinates");
+          const map = window.L.map(container, {
+            zoomControl: true,
+            attributionControl: true,
+          });
+          window.L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+            maxZoom: 19,
+            attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+          }).addTo(map);
+          window.L.polyline(points, {
+            color: "#4f46e5", weight: 4, opacity: 0.9, lineJoin: "round",
+          }).addTo(map);
+          const end = points.length - 1;
+          window.L.circleMarker(points[0], {
+            radius: 7, color: "#16a34a", fillColor: "#16a34a", fillOpacity: 1, weight: 2,
+          }).addTo(map);
+          window.L.circleMarker(points[end], {
+            radius: 7, color: "#dc2626", fillColor: "#dc2626", fillOpacity: 1, weight: 2,
+          }).addTo(map);
+          map.fitBounds(points, { padding: [26, 26] });
+          setTimeout(() => map.invalidateSize(), 150);
+          this._map = map;
+        })
+        .catch(() => this._showMapFallback());
+    }
+
     _detailView() {
       const detail = this._detail;
       if (!detail) return "";
@@ -843,7 +919,11 @@
         </section>
         <section class="card">
           <div class="card-head"><h2>Route</h2><span class="muted">${trip.track_source === "gpslogger" ? "from GPSLogger" : trip.track_complete ? "from recorded positions" : "no positions recorded"}</span></div>
-          ${trackMap(trip.track || [])}
+          ${(trip.track || []).length >= 2
+            ? `<div class="map" data-map></div>
+               <div class="map-fallback" data-map-fallback hidden>${trackMap(trip.track)}</div>
+               <div class="map-legend"><span><i class="dot start"></i>Start</span><span><i class="dot end"></i>End</span><span class="muted">${(trip.track || []).length} positions · OpenStreetMap</span></div>`
+            : trackMap(trip.track || [])}
         </section>
         <section class="card">
           <div class="pairs wide">
@@ -1044,7 +1124,10 @@
     .months th:first-child, .months td:first-child { text-align: left; }
     .months td { text-align: right; padding: 9px 8px; border-bottom: 1px solid var(--xc-border); }
     .months tr:last-child td { border-bottom: 0; }
+    .map { width: 100%; height: 420px; border-radius: 12px; background: var(--xc-bg); z-index: 0; }
+    .map[hidden], .map-fallback[hidden] { display: none; }
     .map-legend { display: flex; gap: 16px; align-items: center; font-size: 11px; color: var(--xc-muted); margin-top: 6px; }
+    @media (max-width: 860px) { .map { height: 320px; } }
     .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: 5px; }
     .dot.start { background: #16a34a; } .dot.end { background: #dc2626; }
     footer { color: var(--xc-muted); font-size: 11px; text-align: center; margin-top: 8px; }

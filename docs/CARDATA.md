@@ -110,6 +110,11 @@ the EVConduit pipeline uses (current is negative into the pack, charging is
 `origin = export` and a `export:` id derived from its start instant, so
 re-importing an overlapping rolling window replaces rather than duplicates.
 
+**Maps.** A trip detail page draws the recorded positions on an OpenStreetMap
+map (Leaflet, bundled with the integration; tiles are fetched from
+openstreetmap.org, so the browser needs internet). Start and end are marked, and
+the page falls back to a plain SVG route if the map cannot load.
+
 **GPS tracks for backfilled trips.** The export has no coordinates, so a
 backfilled trip has no map of its own. If GPSLogger writes its database (by
 default `/config/gps/gpslogger.db`), the importer attaches the car tracker's

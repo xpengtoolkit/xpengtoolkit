@@ -23,6 +23,9 @@ PANEL_TITLE = "XPENG Data"
 PANEL_ICON = "mdi:chart-timeline-variant"
 JS_PATH = Path(__file__).parent / "www" / "cardata-panel.js"
 JS_URL = "/xpeng/cardata-panel.js"
+LEAFLET_DIR = Path(__file__).parent / "www" / "vendor" / "leaflet-1.9.4"
+LEAFLET_JS_URL = "/xpeng/vendor/leaflet/leaflet.js"
+LEAFLET_CSS_URL = "/xpeng/vendor/leaflet/leaflet.css"
 _DATA_KEY = "xpeng_cardata_panel"
 
 
@@ -46,9 +49,13 @@ async def async_register_panel(hass: HomeAssistant) -> None:
 
     state: dict[str, Any] = hass.data.setdefault(_DATA_KEY, {})
     if not state.get("static_registered"):
-        await hass.http.async_register_static_paths(
-            [StaticPathConfig(JS_URL, str(JS_PATH), False)]
-        )
+        paths = [StaticPathConfig(JS_URL, str(JS_PATH), False)]
+        if (LEAFLET_DIR / "leaflet.js").is_file():
+            paths.extend([
+                StaticPathConfig(LEAFLET_JS_URL, str(LEAFLET_DIR / "leaflet.js"), False),
+                StaticPathConfig(LEAFLET_CSS_URL, str(LEAFLET_DIR / "leaflet.css"), False),
+            ])
+        await hass.http.async_register_static_paths(paths)
         state["static_registered"] = True
 
     if not state.get("panel_registered"):
