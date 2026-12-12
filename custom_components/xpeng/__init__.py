@@ -2241,18 +2241,29 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     auto_refresh = (
         f"API (every {mqtt_refresh_interval}s)" if api_available else "disabled"
     )
-    # 10. The local XPENG Data recorder and its sidebar panel. Deliberately
-    # last and deliberately guarded: this is a view over data the car already
-    # sent, and a failure here - a read-only /config, a broken SQLite file -
-    # must never cost the owner their entities or their charging automations.
+    # 10. The local XPENG Data panel. The panel and its API are registered
+    # unconditionally: recording is opt-in, and the panel's own empty state is
+    # how a fresh install turns it on. Registering them only when recording was
+    # already enabled left a new install with no sidebar entry at all - the one
+    # state in which the switch could never be reached.
+    try:
+        from .cardata_api import async_register_views
+        from .cardata_panel import async_register_panel
+
+        async_register_views(hass)
+        await async_register_panel(hass)
+    except Exception:  # noqa: BLE001 - optional UI must not block the car
+        _LOGGER.exception("XPENG Data panel could not be registered")
+
+    # 10b. The recorder and importer only run when the owner opted in. Guarded
+    # for the same reason: this is a view over data the car already sent, and a
+    # read-only /config or a broken SQLite file must never cost the entities.
     if entry.options.get(CONF_CARDATA_ENABLED, DEFAULT_CARDATA_ENABLED):
         try:
             import os as _os
             from zoneinfo import ZoneInfo
 
-            from .cardata_api import async_register_views
             from .cardata_importer import CardataImporter
-            from .cardata_panel import async_register_panel
             from .cardata_recorder import CardataRecorder
 
             try:
@@ -2309,9 +2320,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             await hass.async_add_executor_job(importer.start)
             _LOGGER.info("XPENG Data importer watching %s", importer.directory)
             hass.data[DOMAIN][entry.entry_id]["cardata_import"] = importer
-            async_register_views(hass)
-            await async_register_panel(hass)
-        except Exception:  # noqa: BLE001 - optional UI must not block the car
+        except Exception:  # noqa: BLE001 - optional recording must not block the car
             _LOGGER.exception("XPENG Data recording could not start")
 
     _LOGGER.info(

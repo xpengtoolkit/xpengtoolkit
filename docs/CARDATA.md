@@ -5,9 +5,10 @@ durable half: a small SQLite store under the Home Assistant config directory and
 a sidebar panel that turns it into trips, charging sessions, efficiency and
 monthly reports — locally, with no EVConduit or other cloud in the loop.
 
-Recording is **opt-in**. The panel lives at **Sidebar → XPENG Data** and starts
-with a one-click **Turn on local recording** state; once enabled it records from
-that moment on. Nothing else in the integration changes either way.
+Recording is **opt-in**. On a fresh install the panel still appears at
+**Sidebar → XPENG Data**, with recording off and a one-click **Turn on local
+recording** button; once enabled it records from that moment on. Nothing else in
+the integration changes either way.
 
 ## What it records
 
