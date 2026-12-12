@@ -86,9 +86,11 @@ and `isSeatDoubleCheck` is `false` — so this is an encoding difference. The
 mapping lives in `XPengSeatSelect.PASSENGER_CMD_TYPE_BY_VEHICLE_TYPE`; a vehicle
 type is added there only after a measurement like that one.
 
-Ventilation on `FF` has not been measured with `cmd_type 2` separately. It is the
-same seat and the same `cmd_type`, with `cmd_value 2` selecting ventilation, so it
-follows the heat measurement — but it is still the one combination to confirm.
+Ventilation on `FF` is measured too (2026-12-10, same car, after 0.6.57 went out):
+`cmd_type 2, mode 1, cmd_value 2` heated nothing and ventilated the seat, and the
+reporter confirmed both directions from the integration's own entities. So on `FF`
+the whole front-passenger encoding is `cmd_type 2`, with `cmd_value 1` for heat
+and `2` for ventilation, on the same level scale as every other seat.
 
 ### A refused `mode 0` must not cancel the level
 
