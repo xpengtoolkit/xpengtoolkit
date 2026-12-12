@@ -176,6 +176,10 @@ CONF_CARDATA_RETENTION_DAYS: Final = "cardata_retention_days"
 #: Folder scanned for Data Act export ZIPs. `/share` is the natural place for
 #: files synced from a desktop or Google Drive; the integration creates it.
 CONF_CARDATA_IMPORT_DIR: Final = "cardata_import_dir"
+#: GPSLogger's SQLite file, and which device in it is the car. Defaults to
+#: `<config>/gps/gpslogger.db` and a name containing XPENG/XPG/G6.
+CONF_CARDATA_GPS_DB: Final = "cardata_gps_db"
+CONF_CARDATA_GPS_DEVICE: Final = "cardata_gps_device"
 
 DEFAULT_CARDATA_ENABLED: Final = False
 DEFAULT_CARDATA_CURRENCY: Final = "AUD"

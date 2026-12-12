@@ -27,13 +27,15 @@ import json
 import logging
 import os
 import queue
+import re
 import shutil
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+import zipfile
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
-from . import cardata_analytics, cardata_derive, cardata_store
+from . import cardata_analytics, cardata_derive, cardata_gps, cardata_store
 from .cardata_export import parse_archive, parse_export, parse_trips
 from .cardata_export.isotime import parse_iso
 
@@ -56,6 +58,33 @@ MAX_UPLOAD_BYTES = 250 * 1024 * 1024
 
 STATUS_IDLE = "idle"
 STATUS_PARSING = "parsing"
+
+#: Files younger than this that are not a readable zip are assumed to still be
+#: arriving (a Drive/sync copy) and are left for the next scan, not failed.
+PARTIAL_FILE_GRACE_SECONDS = 900
+
+_DATE_IN_NAME = re.compile(r"(\d{4})-(\d{2})(?:-(\d{2}))?")
+
+
+def export_date(filename: str, tz: timezone) -> date | None:
+    """The export's date from its filename, or None when it has none.
+
+    XPENG names downloads `YYYY-MM-DD-HHMM-<id>.zip`; a monthly archive can be
+    `YYYY-MM.zip`. The date is the window's **end**, which is all the coverage
+    check needs.
+    """
+    match = _DATE_IN_NAME.search(os.path.basename(filename))
+    if match is None:
+        return None
+    year, month, day = match.groups()
+    try:
+        if day is None:
+            # A month-only name covers through the end of that month.
+            first_next = date(int(year) + (int(month) == 12), 1 if month == "12" else int(month) + 1, 1)
+            return first_next - timedelta(days=1)
+        return date(int(year), int(month), int(day))
+    except ValueError:
+        return None
 
 
 # ── mapping ─────────────────────────────────────────────────
@@ -228,10 +257,16 @@ def import_zip(
         "skipped": 0, "archive": 0, "seconds": 0.0, "error": None,
     }
     try:
+        with cardata_store.opened(store_path) as conn:
+            if cardata_store.import_seen(conn, digest):
+                result["seconds"] = round(time.time() - started, 2)
+                result["duplicate_of"] = filename
+                return result
         trips = parse_trips(path)
         charges = parse_export(path)
     except Exception as err:  # noqa: BLE001 - a bad file is a recorded failure
         result["error"] = f"{type(err).__name__}: {err}"
+        result["error_type"] = type(err).__name__
         result["seconds"] = round(time.time() - started, 2)
         with cardata_store.opened(store_path) as conn:
             cardata_store.record_import(
@@ -282,7 +317,15 @@ def import_zip(
         # CSV row, so no field is lost to a schema decision made today.
         archive = 0
         batch: list[tuple[str, int, str, str]] = []
-        for dataset, ts, row in parse_archive(path, cutoff=live_since):
+        archive_stream = parse_archive(path, cutoff=live_since)
+        while True:
+            try:
+                dataset, ts, row = next(archive_stream)
+            except StopIteration:
+                break
+            except Exception as err:  # noqa: BLE001 - a replaced/truncated file
+                result["archive_error"] = f"{type(err).__name__}: {err}"
+                break
             batch.append((
                 vin, ts, dataset,
                 json.dumps(
@@ -307,7 +350,8 @@ def import_zip(
             conn, filename=filename, imported_at=int(time.time()),
             trips=len(trip_rows), charges=len(charge_rows), skipped=skipped,
             archive=result.get("archive", 0),
-            seconds=result["seconds"], error=None, digest=digest,
+            seconds=result["seconds"],
+            error=result.get("archive_error"), digest=digest,
         )
     return result
 
@@ -339,11 +383,16 @@ class CardataImporter:
         vin: str,
         directory: str,
         tz: timezone,
+        gps_db: str | None = None,
+        gps_device: str | None = None,
     ) -> None:
         self.store_path = store_path
         self.vin = vin
         self.directory = directory
         self.tz = tz
+        self.gps_db = gps_db
+        self.gps_device = gps_device
+        self._gps_last: dict[str, Any] | None = None
         self._queue: queue.Queue[str | None] = queue.Queue()
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
@@ -367,6 +416,7 @@ class CardataImporter:
             os.makedirs(self.directory, exist_ok=True)
         os.makedirs(os.path.join(self.directory, "imported"), exist_ok=True)
         os.makedirs(os.path.join(self.directory, "failed"), exist_ok=True)
+        os.makedirs(os.path.join(self.directory, "covered"), exist_ok=True)
         self._thread = threading.Thread(
             target=self._run, name=f"xpeng-cardata-import-{self.vin}", daemon=True
         )
@@ -381,6 +431,28 @@ class CardataImporter:
 
     def submit(self, path: str) -> None:
         self._queue.put(path)
+
+    def attach_gps(self) -> dict[str, Any] | None:
+        """Attach GPSLogger tracks to backfilled trips. Safe to call any time."""
+        if not self.gps_db:
+            return None
+        try:
+            result = cardata_gps.attach_tracks(
+                store_path=self.store_path,
+                vin=self.vin,
+                gps_path=self.gps_db,
+                device=self.gps_device,
+            )
+        except Exception as err:  # noqa: BLE001 - GPS is an optional enrichment
+            _LOGGER.warning("XPENG cardata GPS attach failed: %s", err)
+            return None
+        self._gps_last = result
+        if result.get("attached"):
+            _LOGGER.info(
+                "XPENG cardata: attached GPSLogger tracks to %s trip(s)",
+                result["attached"],
+            )
+        return result
 
     def request_scan(self) -> None:
         # Wake the thread as well as flag the scan: the loop otherwise sleeps
@@ -399,8 +471,10 @@ class CardataImporter:
                 imported_trips = cardata_store.imported_trip_count(conn, self.vin)
                 imported_charges = cardata_store.imported_charge_count(conn, self.vin)
                 archive_samples = cardata_store.export_sample_count(conn, self.vin)
+                gps_tracks = cardata_store.gps_track_count(conn, self.vin)
         except Exception:  # noqa: BLE001 - status must not raise
             history, imported_trips, imported_charges, archive_samples = [], 0, 0, 0
+            gps_tracks = 0
         try:
             pending = len(self._pending_files())
         except OSError:
@@ -413,6 +487,14 @@ class CardataImporter:
             "imported_trips": imported_trips,
             "imported_charges": imported_charges,
             "archive_samples": archive_samples,
+            "gps": {
+                "path": self.gps_db,
+                "available": cardata_gps.available(self.gps_db),
+                "device": self.gps_device,
+                "devices": cardata_gps.devices(self.gps_db) if self.gps_db else [],
+                "tracks": gps_tracks,
+                "last": self._gps_last,
+            },
             "last_error": self._last_error,
             "directory": self.directory,
             "history": history,
@@ -422,25 +504,34 @@ class CardataImporter:
 
     def _pending_files(self) -> list[str]:
         try:
-            names = sorted(os.listdir(self.directory))
+            names = os.listdir(self.directory)
         except OSError:
             return []
-        return [
+        paths = [
             os.path.join(self.directory, name)
             for name in names
             if name.lower().endswith(".zip")
             and os.path.isfile(os.path.join(self.directory, name))
         ]
+        # Newest first: the newest rolling export covers the last 30 days, and
+        # every older download is then either a subset (skipped) or the next
+        # uncovered month.
+        paths.sort(
+            key=lambda path: export_date(path, self.tz) or date.min, reverse=True
+        )
+        return paths
 
     def _run(self) -> None:
+        # Existing backfilled trips may predate this deploy (or the GPS file may
+        # have arrived later); attach once before watching for new files.
+        self.attach_gps()
         next_scan = 0.0
         while not self._stop.is_set():
             now = time.time()
             if self._scan_requested or now >= next_scan:
                 self._scan_requested = False
                 next_scan = now + SCAN_INTERVAL_SECONDS
-                for path in self._pending_files():
-                    self._queue.put(path)
+                self._queue_next()
             try:
                 item = self._queue.get(timeout=5)
             except queue.Empty:
@@ -454,8 +545,68 @@ class CardataImporter:
             if item is not None and not self._stop.is_set():
                 self._process(item)
 
+    #: How far back a rolling export is assumed to reach. XPENG's manual window
+    #: is 30 days; one extra day absorbs a filename stamped after midnight.
+    COVERAGE_DAYS = 31
+
+    #: Distinct archived days that count as "this window is already here". A
+    #: real export covers ~30 days at 90%+ coverage, so 25 is comfortably above
+    #: a window that only overlaps an adjacent import at its edge.
+    COVERAGE_MIN_DAYS = 25
+
+    def _queue_next(self) -> None:
+        """Queue the newest file whose window is not already covered."""
+        pending = self._pending_files()
+        if not pending:
+            return
+        try:
+            with cardata_store.opened(self.store_path) as conn:
+                for path in pending:
+                    when = export_date(path, self.tz)
+                    if when is None or not self._window_covered(conn, when):
+                        self._queue.put(path)
+                        return
+                    _LOGGER.info(
+                        "XPENG cardata: %s is already covered, skipping archive",
+                        os.path.basename(path),
+                    )
+                    self._move(path, "covered")
+        except Exception:  # noqa: BLE001 - a status problem must not stop the watcher
+            _LOGGER.debug("XPENG cardata coverage check failed", exc_info=True)
+            if pending:
+                self._queue.put(pending[0])
+
+    def _window_covered(self, conn, when: date) -> bool:
+        end = int(
+            datetime(when.year, when.month, when.day, 23, 59, 59, tzinfo=self.tz)
+            .timestamp()
+        )
+        start = end - self.COVERAGE_DAYS * 86400
+        days = cardata_store.archive_day_count(conn, self.vin, start, end)
+        return days >= self.COVERAGE_MIN_DAYS
+
     def _process(self, path: str) -> None:
         if not os.path.isfile(path):
+            return
+        try:
+            size = os.path.getsize(path)
+            fresh = time.time() - os.path.getmtime(path) < PARTIAL_FILE_GRACE_SECONDS
+        except OSError:
+            return
+        if size == 0 or not zipfile.is_zipfile(path):
+            if fresh:
+                # A Drive copy still arriving. Leave it in place and try again
+                # rather than moving a good file to failed/.
+                _LOGGER.debug(
+                    "XPENG cardata: %s is not a complete zip yet, retrying later",
+                    os.path.basename(path),
+                )
+                # Do not rescan immediately: a Drive copy may take minutes, and
+                # a self-scheduled rescan would spin on the same partial file.
+                return
+            self._last_error = f"{os.path.basename(path)} is not a readable zip"
+            self._move(path, "failed")
+            self._scan_requested = True
             return
         self._status = STATUS_PARSING
         self._current = os.path.basename(path)
@@ -463,13 +614,33 @@ class CardataImporter:
             result = import_zip(
                 path, store_path=self.store_path, vin=self.vin, tz=self.tz
             )
-            if result.get("error"):
-                self._last_error = result["error"]
+            if result.get("error") or result.get("archive_error"):
+                self._last_error = result.get("error") or result.get("archive_error")
+                if fresh and result.get("error_type") in (
+                    "EOFError", "BadZipFile", "LargeZipFile"
+                ):
+                    # The file changed while it was being read (a sync replace).
+                    # Leave it for the next scan; the session rows are committed
+                    # and a retry only adds what is missing.
+                    self._scan_requested = True
+                    return
+                if fresh and result.get("archive_error"):
+                    self._scan_requested = True
+                    return
                 self._move(path, "failed")
+                self._scan_requested = True
             else:
                 self._imported += 1
                 self._last_error = None
+                if result.get("duplicate_of"):
+                    _LOGGER.info(
+                        "XPENG cardata: %s was already imported, skipping",
+                        result["filename"],
+                    )
                 self._move(path, "imported")
+                self.attach_gps()
+                # Coverage changed (or the file was a duplicate): look again.
+                self._scan_requested = True
             _LOGGER.info(
                 "XPENG cardata import %s: %s trips, %s charges, %s skipped",
                 result["filename"], result["trips"], result["charges"], result["skipped"],

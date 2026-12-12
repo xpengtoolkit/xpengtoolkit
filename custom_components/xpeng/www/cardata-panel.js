@@ -677,12 +677,53 @@
         </section>
 
         <section class="card">
+          <div class="card-head"><h2>GPSLogger tracks</h2><span class="muted">${num(data.gps?.tracks)} mapped</span></div>
+          ${data.gps?.available
+            ? `<p class="muted small-note">Positions for backfilled trips come from
+               <code>${esc(data.gps.path)}</code>. Pick the car's tracker:</p>
+               <select class="gps-device" data-gps-device>
+                 ${(data.gps.devices || []).map((entry) => `<option value="${esc(entry.device)}" ${entry.device === data.gps.device ? "selected" : ""}>${esc(entry.name || entry.device)} · ${num(entry.n)} fixes</option>`).join("")}
+               </select>
+               <button class="chip" data-attach-gps>Attach GPS tracks</button>`
+            : `<p class="muted small-note">No GPSLogger database found at
+               <code>${esc(data.gps?.path || "/config/gps/gpslogger.db")}</code>.
+               Backfilled trips stay without a map.</p>`}
+          <p class="muted small-note">Only export trips without a track are touched, and only
+          inside the tracker's coverage. Live trips keep the car's own GPS.</p>
+        </section>
+
+        <section class="card">
           <h2>What backfill does not do</h2>
           <p class="muted small-note">Only the period before local recording began is imported:
           rows that overlap live data are skipped, so a drive the car reported keeps its GPS
           track. The export has no coordinates of its own, so a backfilled trip has no map.
           Re-importing an overlapping window is idempotent.</p>
         </section>`;
+    }
+
+    async _attachGps() {
+      try {
+        const result = await this._hass.callApi("POST", `${ENDPOINT}/import/gps`, {});
+        this._cache[`import:${this._days}`] = null;
+        await this._load(true);
+        window.alert(
+          `${num(result.attached)} trip(s) mapped` +
+          (result.without ? `, ${num(result.without)} without usable fixes` : "") + ".",
+        );
+      } catch (err) {
+        window.alert(`Could not attach GPS: ${err?.message || err}`);
+      }
+    }
+
+    async _setGpsDevice(device) {
+      try {
+        await this._hass.callApi("POST", `${ENDPOINT}/settings`, { gps_device: device });
+        this._cache = {};
+        await this._loadMeta();
+        await this._load(true);
+      } catch (err) {
+        window.alert(`Could not change the tracker: ${err?.message || err}`);
+      }
     }
 
     async _promptFolder() {
@@ -801,7 +842,7 @@
           ${kpi("Battery", trip.soc_start === null ? "–" : `${num(trip.soc_start)}% → ${num(trip.soc_end)}%`, "")}
         </section>
         <section class="card">
-          <div class="card-head"><h2>Route</h2><span class="muted">${trip.track_complete ? "from recorded positions" : "no positions recorded"}</span></div>
+          <div class="card-head"><h2>Route</h2><span class="muted">${trip.track_source === "gpslogger" ? "from GPSLogger" : trip.track_complete ? "from recorded positions" : "no positions recorded"}</span></div>
           ${trackMap(trip.track || [])}
         </section>
         <section class="card">
@@ -875,6 +916,10 @@
       if (scan) scan.addEventListener("click", () => this._scanNow());
       const folder = this.shadowRoot.querySelector("[data-edit-folder]");
       if (folder) folder.addEventListener("click", () => this._promptFolder());
+      const attach = this.shadowRoot.querySelector("[data-attach-gps]");
+      if (attach) attach.addEventListener("click", () => this._attachGps());
+      const gpsDevice = this.shadowRoot.querySelector("[data-gps-device]");
+      if (gpsDevice) gpsDevice.addEventListener("change", () => this._setGpsDevice(gpsDevice.value));
       const enable = this.shadowRoot.querySelector("[data-enable]");
       if (enable) enable.addEventListener("click", () => this._enableRecording());
       const disable = this.shadowRoot.querySelector("[data-disable]");
@@ -1007,6 +1052,9 @@
       padding: 2px 6px; border-radius: 6px; font-size: 12px; }
     .path { display: block; margin: 8px 0 10px; padding: 8px 10px; word-break: break-all; }
     .file { display: block; margin-bottom: 10px; font-size: 13px; color: var(--xc-fg); }
+    .gps-device { display: block; width: 100%; margin: 8px 0 10px; padding: 8px 10px;
+      border-radius: 8px; border: 1px solid var(--xc-border); background: var(--xc-card);
+      color: var(--xc-fg); font-size: 13px; }
     .recording-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
     .imports .file-cell { text-align: left; max-width: 260px; overflow-wrap: anywhere; }
     @media (max-width: 860px) {

@@ -110,6 +110,15 @@ the EVConduit pipeline uses (current is negative into the pack, charging is
 `origin = export` and a `export:` id derived from its start instant, so
 re-importing an overlapping rolling window replaces rather than duplicates.
 
+**GPS tracks for backfilled trips.** The export has no coordinates, so a
+backfilled trip has no map of its own. If GPSLogger writes its database (by
+default `/config/gps/gpslogger.db`), the importer attaches the car tracker's
+fixes to each backfilled trip inside that trip's time window: fixes worse than
+150 m are dropped, the track is kept at one point a minute, and a trip needs at
+least two fixes. The car's device is picked by name (XPENG/XPG/G6) and can be
+changed on the Backfill tab. Only export trips without a track are touched — a
+live trip keeps the car's own GPS.
+
 **Live data wins.** Only sessions that end before the oldest local sample are
 imported. A ZIP that covers a period the recorder already saw is skipped, so a
 backfilled drive can never overwrite one the car reported live — and the live
@@ -159,7 +168,11 @@ is the `cardata_enabled` config-entry option.
    96 rows a day is enough to answer "how much did I drive", and a 1 Hz store
    would be a second car-sized database.
 4. **No cost is invented.** Without a rate, cost figures are absent, not zero.
-5. **The export is archived at one row per minute, not 1 Hz.** The raw month is
+5. **GPS backfill is limited by the tracker's own coverage.** In the measured
+   setup GPSLogger held 5 Nov–11 Dec; September and October trips stay without a
+   map, and a trip outside those dates is left alone rather than given a straight
+   line.
+6. **The export is archived at one row per minute, not 1 Hz.** The raw month is
    ~526 MB of CSV; keeping that in SQLite would dwarf Home Assistant's database.
    The original ZIP is retained, so a question the archive cannot answer can go
    back to the file.

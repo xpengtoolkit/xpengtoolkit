@@ -35,6 +35,8 @@ from .const import (
     CONF_CAPTURE_TOPICS,
     CONF_CARDATA_CURRENCY,
     CONF_CARDATA_ENABLED,
+    CONF_CARDATA_GPS_DB,
+    CONF_CARDATA_GPS_DEVICE,
     CONF_CARDATA_IMPORT_DIR,
     CONF_CARDATA_RATE,
     CONF_CARDATA_RETENTION_DAYS,
@@ -2295,8 +2297,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 entry.options.get(CONF_CARDATA_IMPORT_DIR)
                 or DEFAULT_CARDATA_IMPORT_DIR
             )
+            gps_db = str(
+                entry.options.get(CONF_CARDATA_GPS_DB)
+                or _os.path.join(hass.config.config_dir, "gps", "gpslogger.db")
+            )
             importer = CardataImporter(
-                store_path=store_path, vin=vin, directory=import_dir, tz=tz
+                store_path=store_path, vin=vin, directory=import_dir, tz=tz,
+                gps_db=gps_db,
+                gps_device=str(entry.options.get(CONF_CARDATA_GPS_DEVICE) or "") or None,
             )
             await hass.async_add_executor_job(importer.start)
             _LOGGER.info("XPENG Data importer watching %s", importer.directory)

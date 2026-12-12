@@ -24,6 +24,8 @@ from . import cardata_store
 from .const import (
     CONF_CARDATA_CURRENCY,
     CONF_CARDATA_ENABLED,
+    CONF_CARDATA_GPS_DB,
+    CONF_CARDATA_GPS_DEVICE,
     CONF_CARDATA_IMPORT_DIR,
     CONF_CARDATA_RATE,
     CONF_CARDATA_RETENTION_DAYS,
@@ -496,6 +498,23 @@ class CardataImportScanView(_CardataView):
         return web.json_response({"ok": True})
 
 
+class CardataGpsView(_CardataView):
+    """Attach GPSLogger positions to backfilled trips, on demand."""
+
+    url = "/api/xpeng/cardata/import/gps"
+    name = "api:xpeng:cardata:import:gps"
+
+    async def post(self, request: web.Request) -> web.Response:
+        user = request.get("hass_user")
+        if user is not None and not getattr(user, "is_admin", False):
+            raise web.HTTPForbidden(reason="Administrator only")
+        importer = importer_for(self.hass)
+        if importer is None:
+            raise web.HTTPServiceUnavailable(reason="Local recording is not enabled")
+        result = await self.hass.async_add_executor_job(importer.attach_gps)
+        return web.json_response(result or {"attached": 0, "available": False})
+
+
 class CardataSettingsView(_CardataView):
     """Update the recorder's own options from the panel.
 
@@ -551,6 +570,16 @@ class CardataSettingsView(_CardataView):
             options[CONF_CARDATA_RETENTION_DAYS] = days
         if "enabled" in body:
             options[CONF_CARDATA_ENABLED] = bool(body.get("enabled"))
+        if "gps_db" in body:
+            path = str(body.get("gps_db") or "").strip()
+            if not path.startswith("/") or len(path) > 300:
+                raise web.HTTPBadRequest(reason="gps_db must be an absolute path")
+            options[CONF_CARDATA_GPS_DB] = path
+        if "gps_device" in body:
+            device = str(body.get("gps_device") or "").strip()
+            if len(device) > 200:
+                raise web.HTTPBadRequest(reason="gps_device is too long")
+            options[CONF_CARDATA_GPS_DEVICE] = device
         if "import_dir" in body:
             folder = str(body.get("import_dir") or "").strip()
             if not folder.startswith("/") or len(folder) > 300:
@@ -572,6 +601,7 @@ VIEWS: tuple[type[_CardataView], ...] = (
     CardataSettingsView,
     CardataImportView,
     CardataImportScanView,
+    CardataGpsView,
 )
 
 

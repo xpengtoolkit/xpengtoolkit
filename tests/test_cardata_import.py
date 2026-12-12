@@ -54,6 +54,13 @@ def _package() -> types.ModuleType:
     spec.loader.exec_module(export)
     setattr(package, "cardata_export", export)
     spec = importlib.util.spec_from_file_location(
+        "xpengtest.cardata_gps", PKG / "cardata_gps.py"
+    )
+    gps_module = importlib.util.module_from_spec(spec)
+    sys.modules["xpengtest.cardata_gps"] = gps_module
+    spec.loader.exec_module(gps_module)
+    setattr(package, "cardata_gps", gps_module)
+    spec = importlib.util.spec_from_file_location(
         "xpengtest.cardata_importer", PKG / "cardata_importer.py"
     )
     importer = importlib.util.module_from_spec(spec)
@@ -178,17 +185,28 @@ class ImportTest(unittest.TestCase):
         self.assertEqual(daily[0]["charges"], 1)
 
     def test_reimporting_the_same_zip_is_idempotent(self):
-        importer.import_zip(
+        first = importer.import_zip(
             self.zip_path, store_path=self.store_path, vin=VIN, tz=timezone.utc
         )
-        importer.import_zip(
+        second = importer.import_zip(
             self.zip_path, store_path=self.store_path, vin=VIN, tz=timezone.utc
         )
         trips, charges = self._rows()
         self.assertEqual(len(trips), 1)
         self.assertEqual(len(charges), 1)
+        self.assertIsNone(first.get("duplicate_of"))
+        self.assertIsNotNone(second.get("duplicate_of"))
         with store.opened(self.store_path) as conn:
-            self.assertEqual(len(store.imports_recent(conn)), 2)
+            self.assertEqual(len(store.imports_recent(conn)), 1)
+
+    def test_the_imported_through_marker_moves_forward(self):
+        importer.import_zip(
+            self.zip_path, store_path=self.store_path, vin=VIN, tz=timezone.utc
+        )
+        with store.opened(self.store_path) as conn:
+            marker = store.imported_through(conn, VIN)
+        self.assertIsNotNone(marker)
+        self.assertGreaterEqual(marker, START + 7200)
 
     def test_nothing_after_the_first_live_sample_is_imported(self):
         result = importer.import_zip(
@@ -227,6 +245,42 @@ class ImportTest(unittest.TestCase):
             history = store.imports_recent(conn)
         self.assertEqual(len(history), 1)
         self.assertIsNotNone(history[0]["error"])
+
+
+class ExportDateTest(unittest.TestCase):
+    def test_daily_and_monthly_names(self):
+        self.assertEqual(
+            importer.export_date("2026-11-10-1418-47b04a03.zip", timezone.utc).isoformat(),
+            "2026-11-10",
+        )
+        self.assertEqual(
+            importer.export_date("2026-10.zip", timezone.utc).isoformat(),
+            "2026-10-31",
+        )
+        self.assertIsNone(importer.export_date("archive.zip", timezone.utc))
+
+
+class CoverageTest(unittest.TestCase):
+    def test_a_window_with_most_days_archived_is_covered(self):
+        from datetime import date
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store_path = f"{tmp}/cardata.db"
+            with store.opened(store_path) as conn:
+                for offset in range(25):
+                    ts = int(
+                        datetime(2026, 11, 1, 12, tzinfo=timezone.utc).timestamp()
+                    ) - offset * 86400
+                    store.insert_export_samples(
+                        conn, [(VIN, ts, "power", "{}")]
+                    )
+            runner = importer.CardataImporter(
+                store_path=store_path, vin=VIN, directory=tmp, tz=timezone.utc
+            )
+            with store.opened(store_path) as conn:
+                self.assertTrue(runner._window_covered(conn, date(2026, 11, 1)))
+            with store.opened(store_path) as conn:
+                self.assertFalse(runner._window_covered(conn, date(2026, 12, 20)))
 
 
 class WatcherTest(unittest.TestCase):
@@ -303,11 +357,15 @@ class MigrationTest(unittest.TestCase):
                 version = conn.execute(
                     "SELECT value FROM meta WHERE key = 'schema_version'"
                 ).fetchone()["value"]
+                trip_columns = {
+                    row["name"] for row in conn.execute("PRAGMA table_info(trips)")
+                }
         self.assertEqual(trip["origin"], "live")
         self.assertIsNone(trip["regen_kwh"])
         self.assertIn("origin", columns)
         self.assertIn("pack_volt_min", columns)
-        self.assertEqual(version, "3")
+        self.assertIn("track_source", trip_columns)
+        self.assertEqual(version, "4")
 
 
 if __name__ == "__main__":

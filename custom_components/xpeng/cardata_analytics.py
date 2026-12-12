@@ -245,6 +245,7 @@ def trip_card(trip: Mapping[str, Any]) -> dict[str, Any]:
         "min_long_accel": _round(_f(trip.get("min_long_accel")), 2),
         "max_lateral_accel": _round(_f(trip.get("max_lateral_accel")), 2),
         "max_steer_angle": _round(_f(trip.get("max_steer_angle")), 0),
+        "track_source": trip.get("track_source"),
     }
 
 

@@ -36,7 +36,7 @@ from contextlib import contextmanager
 from typing import Any, Iterable, Iterator, Sequence
 
 #: Bumped when a change needs new DDL. Existing files are migrated forward.
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 #: Seconds a reader waits on a writer before giving up. A batch insert is small
 #: and frequent, so anything beyond this means a real problem worth raising.
@@ -109,6 +109,7 @@ CREATE TABLE IF NOT EXISTS trips (
     min_long_accel REAL,
     max_lateral_accel REAL,
     max_steer_angle REAL,
+    track_source   TEXT,
     origin         TEXT NOT NULL DEFAULT 'live'
 );
 CREATE INDEX IF NOT EXISTS trips_vin_start ON trips(vin, started_at);
@@ -212,9 +213,15 @@ def connect(path: str) -> sqlite3.Connection:
         os.makedirs(directory, exist_ok=True)
     conn = sqlite3.connect(path, timeout=BUSY_TIMEOUT_MS / 1000)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
+    try:
+        # Setting the journal mode needs a moment of exclusivity. Another
+        # connection (the recorder while an import runs) can hold it, and the
+        # file is already WAL - losing this race is not an error.
+        conn.execute("PRAGMA journal_mode=WAL")
+    except sqlite3.OperationalError:
+        pass
+    conn.execute("PRAGMA synchronous=NORMAL")
     return conn
 
 
@@ -276,6 +283,11 @@ def _upgrade(conn: sqlite3.Connection, from_version: int) -> None:
                 conn.execute(statement)
             except sqlite3.OperationalError:
                 pass
+    if from_version < 4:
+        try:
+            conn.execute("ALTER TABLE trips ADD COLUMN track_source TEXT")
+        except sqlite3.OperationalError:
+            pass
 
 
 @contextmanager
@@ -440,11 +452,12 @@ def replace_trips(
         INSERT INTO trips(id, vin, started_at, ended_at, distance_km, duration_s,
                           moving_s, energy_kwh, soc_start, soc_end, odometer_start,
                           odometer_end, max_speed_kmh, avg_speed_kmh, start_lat,
-                          start_lon, end_lat, end_lon, points, regen_kwh, origin)
+                          start_lon, end_lat, end_lon, points, regen_kwh,
+                          track_source, origin)
         VALUES(:id, :vin, :started_at, :ended_at, :distance_km, :duration_s,
                :moving_s, :energy_kwh, :soc_start, :soc_end, :odometer_start,
                :odometer_end, :max_speed_kmh, :avg_speed_kmh, :start_lat,
-               :start_lon, :end_lat, :end_lon, :points, NULL, 'live')
+               :start_lon, :end_lat, :end_lon, :points, NULL, 'live', 'live')
         """,
         trips,
     )
@@ -649,6 +662,91 @@ def delete_export_samples_before(conn: sqlite3.Connection, vin: str, cutoff: int
         "DELETE FROM export_samples WHERE vin = ? AND ts < ?", (vin, cutoff)
     )
     return conn.total_changes - before
+
+
+def imported_through(conn: sqlite3.Connection, vin: str) -> int | None:
+    """The newest instant any backfilled row describes.
+
+    Used to skip an export that is wholly older than what is already imported:
+    these archives are rolling windows, so importing every daily download would
+    re-parse the same month dozens of times for a handful of new days.
+    """
+    row = conn.execute(
+        "SELECT MAX(ts) AS ts FROM ("
+        "  SELECT MAX(ended_at) AS ts FROM trips WHERE vin = ? AND origin = 'export'"
+        "  UNION ALL SELECT MAX(ended_at) FROM charges WHERE vin = ? AND origin = 'export'"
+        "  UNION ALL SELECT MAX(ts) FROM export_samples WHERE vin = ?"
+        ")",
+        (vin, vin, vin),
+    ).fetchone()
+    return None if row is None or row["ts"] is None else int(row["ts"])
+
+
+def archive_day_count(
+    conn: sqlite3.Connection, vin: str, start: int, end: int
+) -> int:
+    """Distinct UTC days with archive rows in a window.
+
+    Coverage is a property of a window, not of the newest date: after importing
+    a December export and an October one, November is still a gap even though
+    ``MAX(ts)`` is December.
+    """
+    row = conn.execute(
+        "SELECT COUNT(DISTINCT ts / 86400) AS n FROM export_samples "
+        "WHERE vin = ? AND ts >= ? AND ts <= ?",
+        (vin, int(start), int(end)),
+    ).fetchone()
+    return int(row["n"]) if row else 0
+
+
+def import_seen(conn: sqlite3.Connection, digest: str) -> bool:
+    """Whether this exact file was imported successfully before."""
+    row = conn.execute(
+        "SELECT 1 FROM imports WHERE digest = ? AND error IS NULL LIMIT 1", (digest,)
+    ).fetchone()
+    return row is not None
+
+
+def export_trips_without_track(
+    conn: sqlite3.Connection, vin: str
+) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT * FROM trips WHERE vin = ? AND origin = 'export' AND points = 0 "
+        "ORDER BY started_at",
+        (vin,),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def update_trip_track(
+    conn: sqlite3.Connection,
+    trip_id: str,
+    points: Sequence[dict[str, Any]],
+    *,
+    source: str,
+) -> None:
+    """Replace one trip's track and record where it came from."""
+    conn.execute("DELETE FROM trip_points WHERE trip_id = ?", (trip_id,))
+    conn.executemany(
+        "INSERT OR IGNORE INTO trip_points(trip_id, ts, lat, lon, speed_kmh, soc) "
+        "VALUES(?, ?, ?, ?, NULL, NULL)",
+        [
+            (trip_id, point.get("ts"), point.get("lat"), point.get("lon"))
+            for point in points
+        ],
+    )
+    conn.execute(
+        "UPDATE trips SET points = ?, track_source = ? WHERE id = ?",
+        (len(points), source, trip_id),
+    )
+
+
+def gps_track_count(conn: sqlite3.Connection, vin: str) -> int:
+    row = conn.execute(
+        "SELECT COUNT(*) AS n FROM trips WHERE vin = ? AND track_source = 'gpslogger'",
+        (vin,),
+    ).fetchone()
+    return int(row["n"]) if row else 0
 
 
 def latest_export_sample(
