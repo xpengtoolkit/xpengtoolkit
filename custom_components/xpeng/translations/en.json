@@ -173,7 +173,8 @@
           "legacy_entities": "Keep legacy buttons and duplicate sensors",
           "charge_port_controls": "Motorized charge-port controls",
           "tyre_pressure_unit": "Tyre pressure unit",
-          "enable_vehicle_card": "Install and manage the XPENG Vehicle dashboard card"
+          "enable_vehicle_card": "Install and manage the XPENG Vehicle dashboard card",
+          "cardata_enabled": "Local recording (XPENG Data panel)"
         },
         "data_description": {
           "command_mode": "Read only, Safe, Safe Plus and Full access are presets; Custom opens a second screen and lets you set each capability group to Full, Read only or Disabled. An install that has never been configured stays at Full access, so changing this cannot take a capability away from an automation by surprise.",

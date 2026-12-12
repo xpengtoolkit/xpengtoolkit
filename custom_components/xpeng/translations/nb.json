@@ -173,7 +173,8 @@
           "legacy_entities": "Behold eldre knapper og dupliserte sensorer",
           "charge_port_controls": "Motoriserte ladeportkontroller",
           "tyre_pressure_unit": "Enhet for dekktrykk",
-          "enable_vehicle_card": "Installer og administrer XPENG-kjøretøykortet for dashbordet"
+          "enable_vehicle_card": "Installer og administrer XPENG-kjøretøykortet for dashbordet",
+          "cardata_enabled": "Lokal registrering (XPENG Data-panel)"
         },
         "data_description": {
           "command_mode": "Read only, Safe, Safe Plus og Full access er forhåndsinnstillinger; Custom åpner en ny skjerm og lar deg sette hver funksjonsgruppe til Full, Read only eller Disabled. En installasjon som aldri er konfigurert, blir stående på Full access, så endring av dette kan ikke ta bort en funksjon fra en automatisering uten forvarsel.",

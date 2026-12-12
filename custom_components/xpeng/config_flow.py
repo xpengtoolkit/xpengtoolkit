@@ -57,6 +57,7 @@ from .const import (
     CONF_ABRP_TOKEN,
     CONF_AUTH_METHOD,
     CONF_CAPTURE_ENABLED,
+    CONF_CARDATA_ENABLED,
     CONF_CAPTURE_PATH,
     CONF_CAPTURE_TOPICS,
     CONF_TESLAMATE_ENABLED,
@@ -88,6 +89,7 @@ from .const import (
     CONF_XPENG_EMAIL,
     CONF_XPENG_PASSWORD,
     DEFAULT_CAPTURE_PATH,
+    DEFAULT_CARDATA_ENABLED,
     DEFAULT_TESLAMATE_PORT,
     DEFAULT_CERT_DIR,
     DEFAULT_COMMAND_MODE,
@@ -1687,6 +1689,17 @@ class XPengOptionsFlow(OptionsFlow):
                     vol.Optional(
                         CONF_ENABLE_VEHICLE_CARD,
                         default=bool(current.get(CONF_ENABLE_VEHICLE_CARD, False)),
+                    ): bool,
+                    # The XPENG Data sidebar panel follows this. It is opt-in
+                    # because it records location history; when off, the panel
+                    # (and its sidebar entry) is removed again.
+                    vol.Optional(
+                        CONF_CARDATA_ENABLED,
+                        default=bool(
+                            current.get(
+                                CONF_CARDATA_ENABLED, DEFAULT_CARDATA_ENABLED
+                            )
+                        ),
                     ): bool,
                     vol.Optional(
                         CONF_LEGACY_ENTITIES, default=current[CONF_LEGACY_ENTITIES]

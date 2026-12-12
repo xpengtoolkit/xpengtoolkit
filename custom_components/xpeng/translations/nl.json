@@ -173,7 +173,8 @@
           "legacy_entities": "Oude knoppen en dubbele sensoren behouden",
           "charge_port_controls": "Bediening van de gemotoriseerde laadpoort",
           "tyre_pressure_unit": "Eenheid voor bandenspanning",
-          "enable_vehicle_card": "XPENG Vehicle-dashboardkaart installeren en beheren"
+          "enable_vehicle_card": "XPENG Vehicle-dashboardkaart installeren en beheren",
+          "cardata_enabled": "Lokale registratie (XPENG Data-paneel)"
         },
         "data_description": {
           "command_mode": "Read only, Safe, Safe Plus en Full access zijn presets; Custom opent een tweede scherm waarin je elke capaciteitsgroep op Full, Read only of Disabled kunt zetten. Een installatie die nooit is geconfigureerd blijft op Full access, dus dit wijzigen kan een automatisering niet plotseling een mogelijkheid ontnemen.",

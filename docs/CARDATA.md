@@ -5,10 +5,12 @@ durable half: a small SQLite store under the Home Assistant config directory and
 a sidebar panel that turns it into trips, charging sessions, efficiency and
 monthly reports — locally, with no EVConduit or other cloud in the loop.
 
-Recording is **opt-in**. On a fresh install the panel still appears at
-**Sidebar → XPENG Data**, with recording off and a one-click **Turn on local
-recording** button; once enabled it records from that moment on. Nothing else in
-the integration changes either way.
+Recording is **opt-in**, and the panel is only there while it is on. On a fresh
+install there is no **XPENG Data** sidebar entry: open
+**Settings → Devices & Services → Xpengtk → Configure** and tick
+**Local recording (XPENG Data panel)**. The entry reloads, the panel appears, and
+it records from that moment on. Turning recording off removes the sidebar entry
+again. Nothing else in the integration changes either way.
 
 ## What it records
 
@@ -157,9 +159,9 @@ currency.
 
 ## Turning it off
 
-Turning recording off stops the recorder and leaves every existing entity alone.
-The panel shows an empty state with a button to turn it back on. The same switch
-is the `cardata_enabled` config-entry option.
+Turning recording off (the Backfill tab, or the same Configure checkbox) stops
+the recorder, removes the sidebar entry and leaves every existing entity and all
+recorded data alone. Re-enabling it restores the panel.
 
 ## Limits, stated plainly
 

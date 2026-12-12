@@ -2246,19 +2246,22 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # how a fresh install turns it on. Registering them only when recording was
     # already enabled left a new install with no sidebar entry at all - the one
     # state in which the switch could never be reached.
+    cardata_enabled = bool(
+        entry.options.get(CONF_CARDATA_ENABLED, DEFAULT_CARDATA_ENABLED)
+    )
     try:
         from .cardata_api import async_register_views
-        from .cardata_panel import async_register_panel
+        from .cardata_panel import async_sync_panel
 
         async_register_views(hass)
-        await async_register_panel(hass)
+        await async_sync_panel(hass, cardata_enabled)
     except Exception:  # noqa: BLE001 - optional UI must not block the car
         _LOGGER.exception("XPENG Data panel could not be registered")
 
     # 10b. The recorder and importer only run when the owner opted in. Guarded
     # for the same reason: this is a view over data the car already sent, and a
     # read-only /config or a broken SQLite file must never cost the entities.
-    if entry.options.get(CONF_CARDATA_ENABLED, DEFAULT_CARDATA_ENABLED):
+    if cardata_enabled:
         try:
             import os as _os
             from zoneinfo import ZoneInfo
@@ -3012,6 +3015,21 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # cheap and this is the one that runs on the ordinary reload path.
         data = (hass.data.get(DOMAIN) or {}).pop(entry.entry_id, None)
         if data:
+            try:
+                from .cardata_panel import async_remove_panel
+
+                remaining = [
+                    other
+                    for other in hass.config_entries.async_entries(DOMAIN)
+                    if other.entry_id != entry.entry_id
+                ]
+                if not any(
+                    other.options.get(CONF_CARDATA_ENABLED, DEFAULT_CARDATA_ENABLED)
+                    for other in remaining
+                ):
+                    await async_remove_panel(hass)
+            except Exception:  # noqa: BLE001 - unload must not fail on this
+                _LOGGER.debug("could not remove the XPENG Data panel", exc_info=True)
             cardata_import = data.get("cardata_import")
             if cardata_import is not None:
                 try:

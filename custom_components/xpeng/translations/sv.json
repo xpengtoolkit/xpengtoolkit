@@ -173,7 +173,8 @@
           "legacy_entities": "Behåll äldre knappar och dubblerade sensorer",
           "charge_port_controls": "Reglage för motordriven laddport",
           "tyre_pressure_unit": "Enhet för däcktryck",
-          "enable_vehicle_card": "Installera och hantera dashboardkortet XPENG Vehicle"
+          "enable_vehicle_card": "Installera och hantera dashboardkortet XPENG Vehicle",
+          "cardata_enabled": "Lokal registrering (XPENG Data-panel)"
         },
         "data_description": {
           "command_mode": "Read only, Safe, Safe Plus och Full access är förval; Custom öppnar en andra skärm där du ställer in varje kapabilitetsgrupp till Full, Read only eller Disabled. En installation som aldrig har konfigurerats ligger kvar på Full access, så en ändring här kan inte oväntat ta bort en funktion från en automatisering.",

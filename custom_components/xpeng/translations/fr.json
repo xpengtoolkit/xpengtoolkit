@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Connectez votre véhicule XPENG",
-        "description": "Utilisez un compte XPENG DÉDIÉ partagé avec votre voiture — PAS votre compte principal. XPENG n'autorise qu'une seule session active par compte\u00a0: vous connecter ici déconnecte donc l'application de votre téléphone à répétition.\n\nLa plupart des comptes sont bloqués par le captcha à glissière imposé par XPENG, que cet écran ne peut pas afficher\u00a0; la méthode «\u00a0Import tokens from the onboarding tool\u00a0» est donc celle qui aboutit toujours.",
+        "description": "Utilisez un compte XPENG DÉDIÉ partagé avec votre voiture — PAS votre compte principal. XPENG n'autorise qu'une seule session active par compte : vous connecter ici déconnecte donc l'application de votre téléphone à répétition.\n\nLa plupart des comptes sont bloqués par le captcha à glissière imposé par XPENG, que cet écran ne peut pas afficher ; la méthode « Import tokens from the onboarding tool » est donc celle qui aboutit toujours.",
         "data": {
           "auth_method": "Méthode de connexion"
         },
@@ -22,8 +22,8 @@
         },
         "data_description": {
           "email_code": "Code à 6 chiffres envoyé à votre adresse e-mail",
-          "usable_battery_kwh": "Réglez cette valeur sur la capacité de la batterie de votre voiture, d'après le chiffre qui la caractérise. Un VIN ne donne que la famille du modèle, donc rien ne peut la choisir à votre place. kWh utiles\u00a0: batterie G6 66,0 = 65,3 | G6 68,5 = 67,8 | G6 80,8 = 80,0 | G6 87,5 (NMC MY24) = 87,5 | G9 78,2 = 75,8 | G9 79,0 = 78,2 | G9 93,1 (LFP, MY25 et après) = 92,2 | G9 98,0 (NMC, MY23-24) = 93,1. Seule l'estimation de la consommation en stationnement l'utilise.",
-          "command_mode": "Safe Plus est la valeur par défaut d'une nouvelle installation\u00a0: état, climatisation, éclairage, verrouillage et charge, le déverrouillage, le coffre et les vitres, l'OTA et les commandes brutes restant désactivés. Read only et Safe sont plus restrictifs\u00a0; Full access inclut le déverrouillage. Custom est proposé sous Configurer.",
+          "usable_battery_kwh": "Réglez cette valeur sur la capacité de la batterie de votre voiture, d'après le chiffre qui la caractérise. Un VIN ne donne que la famille du modèle, donc rien ne peut la choisir à votre place. kWh utiles : batterie G6 66,0 = 65,3 | G6 68,5 = 67,8 | G6 80,8 = 80,0 | G6 87,5 (NMC MY24) = 87,5 | G9 78,2 = 75,8 | G9 79,0 = 78,2 | G9 93,1 (LFP, MY25 et après) = 92,2 | G9 98,0 (NMC, MY23-24) = 93,1. Seule l'estimation de la consommation en stationnement l'utilise.",
+          "command_mode": "Safe Plus est la valeur par défaut d'une nouvelle installation : état, climatisation, éclairage, verrouillage et charge, le déverrouillage, le coffre et les vitres, l'OTA et les commandes brutes restant désactivés. Read only et Safe sont plus restrictifs ; Full access inclut le déverrouillage. Custom est proposé sous Configurer.",
           "allow_wake": "Réveiller une voiture en veille consomme un peu de sa batterie 12 V et sert uniquement à récupérer un état complet à jour. Les relevés de charge et de conduite ne sont pas affectés."
         }
       },
@@ -48,7 +48,7 @@
       },
       "google": {
         "title": "Se connecter avec Google",
-        "description": "Connectez-vous avec Google pour renouveler les identifiants XPENG.\n\n**Cette méthode n'échappe pas au captcha.** XPENG applique le même captcha à glissière au compte après la connexion Google, et ce défi ne peut pas être résolu depuis Home Assistant. Si la connexion est refusée avec une erreur de captcha, exécutez plutôt tools/onboard_email_login.py et utilisez la méthode «\u00a0Import tokens from the onboarding tool\u00a0».\n\n**Si un navigateur ne peut pas transmettre le rappel** (sur un Mac où l'application XPENG est installée, le lien ouvre l'application\u00a0; sans elle, Google renvoie vers la page d'accueil et le code est perdu), exécutez plutôt l'assistant\u00a0:\n\n`swift tools/oauth_capture.swift`\n\nIl ouvre la fenêtre de connexion du système, capture le rappel et affiche `VERIFIER:` et `CALLBACK:`. Collez l'URL de rappel ci-dessous et le vérificateur dans le second champ.\n\n**Sinon**, ouvrez ce lien et connectez-vous, puis collez l'URL de redirection\u00a0:\n\n{url}",
+        "description": "Connectez-vous avec Google pour renouveler les identifiants XPENG.\n\n**Cette méthode n'échappe pas au captcha.** XPENG applique le même captcha à glissière au compte après la connexion Google, et ce défi ne peut pas être résolu depuis Home Assistant. Si la connexion est refusée avec une erreur de captcha, exécutez plutôt tools/onboard_email_login.py et utilisez la méthode « Import tokens from the onboarding tool ».\n\n**Si un navigateur ne peut pas transmettre le rappel** (sur un Mac où l'application XPENG est installée, le lien ouvre l'application ; sans elle, Google renvoie vers la page d'accueil et le code est perdu), exécutez plutôt l'assistant :\n\n`swift tools/oauth_capture.swift`\n\nIl ouvre la fenêtre de connexion du système, capture le rappel et affiche `VERIFIER:` et `CALLBACK:`. Collez l'URL de rappel ci-dessous et le vérificateur dans le second champ.\n\n**Sinon**, ouvrez ce lien et connectez-vous, puis collez l'URL de redirection :\n\n{url}",
         "data": {
           "redirect_url": "Collez l'URL de redirection ici",
           "code_verifier": "Vérificateur PKCE (depuis tools/oauth_capture.swift)",
@@ -61,14 +61,14 @@
           "redirect_url": "L'URL de rappel complète, ou le code seul",
           "code_verifier": "Laissez vide sauf si vous avez capturé le rappel avec l'assistant de connexion du système",
           "vin": "Le VIN à 17 caractères de votre véhicule — il détermine les ID d'entité de cette entrée.",
-          "usable_battery_kwh": "Réglez cette valeur sur la capacité de la batterie de votre voiture, d'après le chiffre qui la caractérise. Un VIN ne donne que la famille du modèle, donc rien ne peut la choisir à votre place. kWh utiles\u00a0: batterie G6 66,0 = 65,3 | G6 68,5 = 67,8 | G6 80,8 = 80,0 | G6 87,5 (NMC MY24) = 87,5 | G9 78,2 = 75,8 | G9 79,0 = 78,2 | G9 93,1 (LFP, MY25 et après) = 92,2 | G9 98,0 (NMC, MY23-24) = 93,1. Seule l'estimation de la consommation en stationnement l'utilise.",
-          "command_mode": "Safe Plus est la valeur par défaut d'une nouvelle installation\u00a0: état, climatisation, éclairage, verrouillage et charge, le déverrouillage, le coffre et les vitres, l'OTA et les commandes brutes restant désactivés. Read only et Safe sont plus restrictifs\u00a0; Full access inclut le déverrouillage. Custom est proposé sous Configurer.",
+          "usable_battery_kwh": "Réglez cette valeur sur la capacité de la batterie de votre voiture, d'après le chiffre qui la caractérise. Un VIN ne donne que la famille du modèle, donc rien ne peut la choisir à votre place. kWh utiles : batterie G6 66,0 = 65,3 | G6 68,5 = 67,8 | G6 80,8 = 80,0 | G6 87,5 (NMC MY24) = 87,5 | G9 78,2 = 75,8 | G9 79,0 = 78,2 | G9 93,1 (LFP, MY25 et après) = 92,2 | G9 98,0 (NMC, MY23-24) = 93,1. Seule l'estimation de la consommation en stationnement l'utilise.",
+          "command_mode": "Safe Plus est la valeur par défaut d'une nouvelle installation : état, climatisation, éclairage, verrouillage et charge, le déverrouillage, le coffre et les vitres, l'OTA et les commandes brutes restant désactivés. Read only et Safe sont plus restrictifs ; Full access inclut le déverrouillage. Custom est proposé sous Configurer.",
           "allow_wake": "Réveiller une voiture en veille consomme un peu de sa batterie 12 V et sert uniquement à récupérer un état complet à jour. Les relevés de charge et de conduite ne sont pas affectés."
         }
       },
       "email_password": {
         "title": "Connexion par e-mail",
-        "description": "Utilisez un compte XPENG DÉDIÉ partagé avec votre voiture — n'utilisez PAS votre compte principal. Se connecter ici crée un second client sur le même compte, et XPENG n'autorise qu'une seule session active\u00a0: l'application de votre téléphone sera donc déconnectée à répétition. Créez un nouveau compte XPENG, partagez la voiture avec ce compte depuis votre compte principal dans l'application, puis connectez-vous ici avec celui-ci.\n\nXPENG bloque la plupart des comptes avec un captcha à glissière, et ce défi ne peut être résolu que par une personne le faisant glisser dans un vrai navigateur — Home Assistant ne peut pas le faire. Si cette connexion est refusée pour cause de captcha, arrêtez-vous ici\u00a0: exécutez tools/onboard_email_login.py sur une machine disposant d'un navigateur et utilisez plutôt la méthode «\u00a0Import tokens from the onboarding tool\u00a0».",
+        "description": "Utilisez un compte XPENG DÉDIÉ partagé avec votre voiture — n'utilisez PAS votre compte principal. Se connecter ici crée un second client sur le même compte, et XPENG n'autorise qu'une seule session active : l'application de votre téléphone sera donc déconnectée à répétition. Créez un nouveau compte XPENG, partagez la voiture avec ce compte depuis votre compte principal dans l'application, puis connectez-vous ici avec celui-ci.\n\nXPENG bloque la plupart des comptes avec un captcha à glissière, et ce défi ne peut être résolu que par une personne le faisant glisser dans un vrai navigateur — Home Assistant ne peut pas le faire. Si cette connexion est refusée pour cause de captcha, arrêtez-vous ici : exécutez tools/onboard_email_login.py sur une machine disposant d'un navigateur et utilisez plutôt la méthode « Import tokens from the onboarding tool ».",
         "data": {
           "xpeng_email": "Adresse e-mail",
           "xpeng_password": "Mot de passe",
@@ -82,7 +82,7 @@
       },
       "import_tokens": {
         "title": "Importer les jetons d'onboarding",
-        "description": "Les deux fichiers doivent provenir de la MÊME exécution de l'outil d'onboarding\u00a0: le tenant contient le deviceId auquel les jetons sont scellés, donc une paire issue d'exécutions différentes est rejetée.\n\nSur une machine dotée d'un navigateur\u00a0: `pip install cryptography`, extrayez les certificats mTLS depuis un APK (étape 2), puis exécutez `python3 tools/onboard_email_login.py --email YOU@example.com --save --mqtt` — il demande le mot de passe et nécessite de faire glisser le curseur une fois. Ou laissez l'application de renouvellement générer la paire avec le solveur, ce qui ne nécessite aucun ordinateur de bureau.\n\nCollez les deux fichiers ci-dessous, ou indiquez leur chemin s'ils se trouvent déjà sur cet hôte.\n\n{pair_search}",
+        "description": "Les deux fichiers doivent provenir de la MÊME exécution de l'outil d'onboarding : le tenant contient le deviceId auquel les jetons sont scellés, donc une paire issue d'exécutions différentes est rejetée.\n\nSur une machine dotée d'un navigateur : `pip install cryptography`, extrayez les certificats mTLS depuis un APK (étape 2), puis exécutez `python3 tools/onboard_email_login.py --email YOU@example.com --save --mqtt` — il demande le mot de passe et nécessite de faire glisser le curseur une fois. Ou laissez l'application de renouvellement générer la paire avec le solveur, ce qui ne nécessite aucun ordinateur de bureau.\n\nCollez les deux fichiers ci-dessous, ou indiquez leur chemin s'ils se trouvent déjà sur cet hôte.\n\n{pair_search}",
         "data": {
           "tokens_json": "Contenu de xpeng_tokens.json",
           "tokens_path": "Chemin de xpeng_tokens.json (au lieu de le coller)",
@@ -96,21 +96,21 @@
         "data_description": {
           "tokens_json": "Le fichier entier, enveloppe json comprise",
           "tenant_json": "Le fichier entier — il contient le deviceId auquel les jetons sont scellés",
-          "vin": "Lu depuis le fichier de jetons lorsqu'il en contient un\u00a0; laissez donc généralement ce champ vide",
-          "usable_battery_kwh": "Réglez cette valeur sur la capacité de la batterie de votre voiture, d'après le chiffre qui la caractérise. Un VIN ne donne que la famille du modèle, donc rien ne peut la choisir à votre place. kWh utiles\u00a0: batterie G6 66,0 = 65,3 | G6 68,5 = 67,8 | G6 80,8 = 80,0 | G6 87,5 (NMC MY24) = 87,5 | G9 78,2 = 75,8 | G9 79,0 = 78,2 | G9 93,1 (LFP, MY25 et après) = 92,2 | G9 98,0 (NMC, MY23-24) = 93,1. Seule l'estimation de la consommation en stationnement l'utilise.",
-          "command_mode": "Safe Plus est la valeur par défaut d'une nouvelle installation\u00a0: état, climatisation, éclairage, verrouillage et charge, le déverrouillage, le coffre et les vitres, l'OTA et les commandes brutes restant désactivés. Read only et Safe sont plus restrictifs\u00a0; Full access inclut le déverrouillage. Custom est proposé sous Configurer.",
+          "vin": "Lu depuis le fichier de jetons lorsqu'il en contient un ; laissez donc généralement ce champ vide",
+          "usable_battery_kwh": "Réglez cette valeur sur la capacité de la batterie de votre voiture, d'après le chiffre qui la caractérise. Un VIN ne donne que la famille du modèle, donc rien ne peut la choisir à votre place. kWh utiles : batterie G6 66,0 = 65,3 | G6 68,5 = 67,8 | G6 80,8 = 80,0 | G6 87,5 (NMC MY24) = 87,5 | G9 78,2 = 75,8 | G9 79,0 = 78,2 | G9 93,1 (LFP, MY25 et après) = 92,2 | G9 98,0 (NMC, MY23-24) = 93,1. Seule l'estimation de la consommation en stationnement l'utilise.",
+          "command_mode": "Safe Plus est la valeur par défaut d'une nouvelle installation : état, climatisation, éclairage, verrouillage et charge, le déverrouillage, le coffre et les vitres, l'OTA et les commandes brutes restant désactivés. Read only et Safe sont plus restrictifs ; Full access inclut le déverrouillage. Custom est proposé sous Configurer.",
           "allow_wake": "Réveiller une voiture en veille consomme un peu de sa batterie 12 V et sert uniquement à récupérer un état complet à jour. Les relevés de charge et de conduite ne sont pas affectés."
         }
       },
       "command_mode": {
-        "title": "Que peut faire cette intégration à la voiture\u00a0?",
-        "description": "Il s'agit d'un plafond pour toute l'intégration, pas d'une autorisation par utilisateur\u00a0: il s'applique aussi aux automatisations, aux scripts, aux assistants vocaux et aux jetons d'accès. Les identifiants du compte sont identiques à tous les niveaux — l'objectif est qu'un jeton divulgué ou un tableau de bord partagé ne puisse pas déverrouiller la voiture.\n\nCela n'arrête pas un administrateur (il peut modifier ce réglage) et cela n'arrête pas non plus quiconque peut déjà lire ou écrire votre configuration Home Assistant. Vous pouvez le modifier plus tard sous Configurer > Autorisations de commande.",
+        "title": "Que peut faire cette intégration à la voiture ?",
+        "description": "Il s'agit d'un plafond pour toute l'intégration, pas d'une autorisation par utilisateur : il s'applique aussi aux automatisations, aux scripts, aux assistants vocaux et aux jetons d'accès. Les identifiants du compte sont identiques à tous les niveaux — l'objectif est qu'un jeton divulgué ou un tableau de bord partagé ne puisse pas déverrouiller la voiture.\n\nCela n'arrête pas un administrateur (il peut modifier ce réglage) et cela n'arrête pas non plus quiconque peut déjà lire ou écrire votre configuration Home Assistant. Vous pouvez le modifier plus tard sous Configurer > Autorisations de commande.",
         "data": {
           "command_mode": "Autorisations de commande",
           "allow_wake": "Autoriser l'intégration à réveiller la voiture"
         },
         "data_description": {
-          "command_mode": "Safe Plus est la valeur par défaut d'une nouvelle installation\u00a0: état, climatisation, éclairage, verrouillage et charge, le déverrouillage, le coffre et les vitres, l'OTA et les commandes brutes restant désactivés. Read only et Safe sont plus restrictifs\u00a0; Full access correspond à ce que faisait l'intégration avant l'existence de cette option et inclut le déverrouillage. Choisissez Custom pour choisir par groupe de capacités.",
+          "command_mode": "Safe Plus est la valeur par défaut d'une nouvelle installation : état, climatisation, éclairage, verrouillage et charge, le déverrouillage, le coffre et les vitres, l'OTA et les commandes brutes restant désactivés. Read only et Safe sont plus restrictifs ; Full access correspond à ce que faisait l'intégration avant l'existence de cette option et inclut le déverrouillage. Choisissez Custom pour choisir par groupe de capacités.",
           "allow_wake": "Réveiller une voiture en veille consomme un peu de sa batterie 12 V et sert uniquement à récupérer un état complet à jour. Désactiver cette option rend l'intégration strictement passive, au prix de capteurs moins à jour."
         }
       }
@@ -122,12 +122,12 @@
       "login_failed": "Échec de la connexion. Vérifiez votre adresse e-mail et votre mot de passe.",
       "invalid_code": "Aucun code d'authentification trouvé dans cette URL. Copiez l'URL complète depuis la barre d'adresse après vous être connecté.",
       "unknown": "Erreur inattendue",
-      "captcha_gated": "XPENG demande son captcha à glissière, et ce défi ne peut être résolu que par une personne le faisant glisser dans un vrai navigateur — Home Assistant ne peut pas le faire. Exécutez tools/onboard_email_login.py sur une machine disposant d'un navigateur (l'outil ouvre le curseur XPENG\u00a0; faites-le glisser une fois), puis ajoutez à nouveau l'intégration avec la méthode «\u00a0Import tokens from the onboarding tool\u00a0» et collez les deux fichiers qu'il a écrits.",
+      "captcha_gated": "XPENG demande son captcha à glissière, et ce défi ne peut être résolu que par une personne le faisant glisser dans un vrai navigateur — Home Assistant ne peut pas le faire. Exécutez tools/onboard_email_login.py sur une machine disposant d'un navigateur (l'outil ouvre le curseur XPENG ; faites-le glisser une fois), puis ajoutez à nouveau l'intégration avec la méthode « Import tokens from the onboarding tool » et collez les deux fichiers qu'il a écrits.",
       "invalid_tokens_json": "Ce n'est pas du JSON valide, ce ne peut donc pas être le xpeng_tokens.json qu'a écrit l'outil d'onboarding. Collez le fichier entier exactement tel que l'outil l'a enregistré.",
-      "invalid_tokens": "Il manque quelque chose d'obligatoire dans les données de jeton\u00a0: elles doivent contenir accessToken, ainsi qu'un clientId mqttAccount ou un uid. Réexécutez l'outil d'onboarding et utilisez les fichiers de cette même exécution.",
+      "invalid_tokens": "Il manque quelque chose d'obligatoire dans les données de jeton : elles doivent contenir accessToken, ainsi qu'un clientId mqttAccount ou un uid. Réexécutez l'outil d'onboarding et utilisez les fichiers de cette même exécution.",
       "invalid_tokens_path": "Impossible de lire ce chemin xpeng_tokens.json sur l'hôte Home Assistant. Vérifiez le chemin, ou collez plutôt le contenu du fichier.",
       "invalid_tenant_json": "Ce n'est pas du JSON valide, ce ne peut donc pas être le xpeng_tenant.json qu'a écrit l'outil d'onboarding. Collez le fichier entier exactement tel que l'outil l'a enregistré.",
-      "invalid_tenant": "Il manque quelque chose d'obligatoire dans les données de tenant\u00a0: elles doivent contenir deviceId et un pool de clés non vide, et chaque clé doit être en base64 au format écrit par l'outil d'onboarding. Réexécutez l'outil d'onboarding et utilisez le fichier de tenant de cette même exécution — les jetons et le tenant forment une paire assortie.",
+      "invalid_tenant": "Il manque quelque chose d'obligatoire dans les données de tenant : elles doivent contenir deviceId et un pool de clés non vide, et chaque clé doit être en base64 au format écrit par l'outil d'onboarding. Réexécutez l'outil d'onboarding et utilisez le fichier de tenant de cette même exécution — les jetons et le tenant forment une paire assortie.",
       "invalid_tenant_path": "Impossible de lire ce chemin xpeng_tenant.json sur l'hôte Home Assistant. Vérifiez le chemin, ou collez plutôt le contenu du fichier.",
       "invalid_vin": "Le fichier de jetons ne contient aucun VIN et aucun n'a été saisi. Saisissez le VIN à 17 caractères du véhicule auquel ces jetons appartiennent.",
       "vin_mismatch": "La paire de jetons appartient à un autre véhicule que cette entrée. Importez-la dans l'entrée correspondant au VIN de la paire."
@@ -137,10 +137,10 @@
       "reconfigured": "Identifiants mis à jour avec succès",
       "reauth_successful": "Réauthentification réussie. Identifiants actualisés.",
       "no_credentials": "Aucune adresse e-mail ni mot de passe enregistrés. Veuillez reconfigurer l'intégration.",
-      "login_failed": "Échec de la réauthentification\u00a0: XPENG a refusé la tentative de connexion. Relancez l'outil d'onboarding, puis supprimez cette entrée XPENG et ajoutez le véhicule à nouveau avec la méthode «\u00a0Import tokens from the onboarding tool\u00a0».",
-      "captcha_gated": "XPENG exige son captcha à glissière pour se connecter, et ce défi ne peut pas être résolu depuis Home Assistant. Exécutez tools/onboard_email_login.py sur une machine disposant d'un navigateur et faites glisser le curseur une fois, puis supprimez cette entrée XPENG et ajoutez le véhicule à nouveau avec la méthode «\u00a0Import tokens from the onboarding tool\u00a0».",
+      "login_failed": "Échec de la réauthentification : XPENG a refusé la tentative de connexion. Relancez l'outil d'onboarding, puis supprimez cette entrée XPENG et ajoutez le véhicule à nouveau avec la méthode « Import tokens from the onboarding tool ».",
+      "captcha_gated": "XPENG exige son captcha à glissière pour se connecter, et ce défi ne peut pas être résolu depuis Home Assistant. Exécutez tools/onboard_email_login.py sur une machine disposant d'un navigateur et faites glisser le curseur une fois, puis supprimez cette entrée XPENG et ajoutez le véhicule à nouveau avec la méthode « Import tokens from the onboarding tool ».",
       "unknown": "Erreur inconnue",
-      "command_mode_unreachable": "Ce flux a perdu son contexte\u00a0; recommencez depuis Ajouter une intégration."
+      "command_mode_unreachable": "Ce flux a perdu son contexte ; recommencez depuis Ajouter une intégration."
     }
   },
   "options": {
@@ -173,40 +173,41 @@
           "legacy_entities": "Conserver les boutons hérités et les capteurs en double",
           "charge_port_controls": "Commandes de la trappe de recharge motorisée",
           "tyre_pressure_unit": "Unité de pression des pneus",
-          "enable_vehicle_card": "Installer et gérer la carte de tableau de bord XPENG Vehicle"
+          "enable_vehicle_card": "Installer et gérer la carte de tableau de bord XPENG Vehicle",
+          "cardata_enabled": "Enregistrement local (panneau XPENG Data)"
         },
         "data_description": {
-          "command_mode": "Read only, Safe, Safe Plus et Full access sont des préréglages\u00a0; Custom ouvre un second écran et vous permet de régler chaque groupe de capacités sur Full, Read only ou Disabled. Une installation qui n'a jamais été configurée reste en Full access, donc ce changement ne peut pas retirer une capacité à une automatisation à l'improviste.",
+          "command_mode": "Read only, Safe, Safe Plus et Full access sont des préréglages ; Custom ouvre un second écran et vous permet de régler chaque groupe de capacités sur Full, Read only ou Disabled. Une installation qui n'a jamais été configurée reste en Full access, donc ce changement ne peut pas retirer une capacité à une automatisation à l'improviste.",
           "allow_wake": "Cela ne concerne que le réveil d'une voiture en veille pour une mise à jour complète de l'état. Les relevés de charge et de conduite ne sont pas affectés, car la voiture est déjà éveillée.",
-          "scan_interval": "Fréquence d'interrogation de l'état du véhicule via MQTT (10 à 3600 secondes). L'interrogation ne force le téléversement que pendant la charge ou la conduite, elle ne réveille donc jamais une voiture en veille\u00a0; un indice de charge porte l'interrogation à cette cadence.",
+          "scan_interval": "Fréquence d'interrogation de l'état du véhicule via MQTT (10 à 3600 secondes). L'interrogation ne force le téléversement que pendant la charge ou la conduite, elle ne réveille donc jamais une voiture en veille ; un indice de charge porte l'interrogation à cette cadence.",
           "parked_scan_interval": "Intervalle d'interrogation passive en stationnement (60 à 7200 secondes). Ralentit aussi l'interrogation REST en stationnement. Ne réveille jamais la voiture.",
-          "mqtt_refresh_interval": "Cadence de nouvelle tentative pour un client MQTT déconnecté, et limite d'âge derrière le capteur des identifiants (10 à 300 secondes). Les identifiants sont générés à la demande avant une connexion\u00a0; cela ne renouvelle jamais une session active.",
+          "mqtt_refresh_interval": "Cadence de nouvelle tentative pour un client MQTT déconnecté, et limite d'âge derrière le capteur des identifiants (10 à 300 secondes). Les identifiants sont générés à la demande avant une connexion ; cela ne renouvelle jamais une session active.",
           "rest_scan_interval": "Fréquence d'interrogation de l'API REST pour l'image du véhicule et la version de XOS (60 à 3600 secondes). Les notifications du centre de messages ont leur propre intervalle.",
           "mqtt_listener_enabled": "S'abonner à des sujets MQTT supplémentaires au-delà du sujet principal d'état du véhicule",
-          "mqtt_listener_topics": "Sujets MQTT supplémentaires auxquels s'abonner (un par ligne, ou séparés par des virgules). Prend en charge les jokers MQTT (+ et #) et développe les espaces réservés d'ID d'appareil et d'ID d'utilisateur décrits à la section «\u00a0Écouteur MQTT\u00a0» de la documentation — par exemple le canal de notifications push de l'application. Le capteur de l'écouteur indique si le courtier a accordé chaque sujet.",
+          "mqtt_listener_topics": "Sujets MQTT supplémentaires auxquels s'abonner (un par ligne, ou séparés par des virgules). Prend en charge les jokers MQTT (+ et #) et développe les espaces réservés d'ID d'appareil et d'ID d'utilisateur décrits à la section « Écouteur MQTT » de la documentation — par exemple le canal de notifications push de l'application. Le capteur de l'écouteur indique si le courtier a accordé chaque sujet.",
           "mqtt_topic_discovery": "Essayer automatiquement de s'abonner aux sujets connus du courtier XPENG (CanPack, StatPack, etc.) afin de découvrir les données accessibles",
           "capture_enabled": "Écrire chaque trame des sujets ci-dessous dans un journal binaire pour un décodage hors ligne, sans décoder ni mettre à jour les entités à chaque trame.",
           "capture_path": "Où les captures sont écrites. Utilisez un chemin hors de /config — /share n'est pas inclus dans toutes les sauvegardes. Revient à <config>/xpeng-can si le répertoire ne peut pas être créé.",
-          "capture_topics": "Un par ligne ou séparés par des virgules\u00a0; les jokers MQTT (+, #) sont pris en charge. Laissez vide pour les sujets CAN connus.",
+          "capture_topics": "Un par ligne ou séparés par des virgules ; les jokers MQTT (+, #) sont pris en charge. Laissez vide pour les sujets CAN connus.",
           "token_file": "Chemin du JSON de jetons de connexion produit par le script de connexion en ligne de commande. Nécessaire uniquement si vous n'utilisez pas la connexion intégrée à Home Assistant.",
           "tenant_file": "Chemin des données de tenant mises en cache. Récupérées automatiquement si elles sont absentes.",
-          "cert_dir": "Chemin absolu du répertoire contenant ca-chain.crt, client-cert-0.pem et client-key.pem. Par défaut\u00a0: /config/custom_components/xpeng/certs.",
-          "iccid": "ICCID de la SIM TBox. Facultatif\u00a0: laissez vide et ce capteur n'est pas créé\u00a0; renseignez-le et l'intégration ajoute un capteur de diagnostic affichant la valeur. Aucune API de niveau application ne l'expose, lisez-la donc sur l'écran de la voiture en saisissant *#9925*131# dans le composeur de l'unité centrale.",
-          "usable_battery_kwh": "Réglez cette valeur sur la capacité de la batterie de votre voiture, d'après le chiffre qui la caractérise. Un VIN ne donne que la famille du modèle, donc rien ne peut la choisir à votre place. kWh utiles\u00a0: batterie G6 66,0 = 65,3 | G6 68,5 = 67,8 | G6 80,8 = 80,0 | G6 87,5 (NMC MY24) = 87,5 | G9 78,2 = 75,8 | G9 79,0 = 78,2 | G9 93,1 (LFP, MY25 et après) = 92,2 | G9 98,0 (NMC, MY23-24) = 93,1. Seule l'estimation de la consommation en stationnement l'utilise.",
+          "cert_dir": "Chemin absolu du répertoire contenant ca-chain.crt, client-cert-0.pem et client-key.pem. Par défaut : /config/custom_components/xpeng/certs.",
+          "iccid": "ICCID de la SIM TBox. Facultatif : laissez vide et ce capteur n'est pas créé ; renseignez-le et l'intégration ajoute un capteur de diagnostic affichant la valeur. Aucune API de niveau application ne l'expose, lisez-la donc sur l'écran de la voiture en saisissant *#9925*131# dans le composeur de l'unité centrale.",
+          "usable_battery_kwh": "Réglez cette valeur sur la capacité de la batterie de votre voiture, d'après le chiffre qui la caractérise. Un VIN ne donne que la famille du modèle, donc rien ne peut la choisir à votre place. kWh utiles : batterie G6 66,0 = 65,3 | G6 68,5 = 67,8 | G6 80,8 = 80,0 | G6 87,5 (NMC MY24) = 87,5 | G9 78,2 = 75,8 | G9 79,0 = 78,2 | G9 93,1 (LFP, MY25 et après) = 92,2 | G9 98,0 (NMC, MY23-24) = 93,1. Seule l'estimation de la consommation en stationnement l'utilise.",
           "abrp_token": "Envoie l'état en direct de votre voiture à A Better Route Planner lorsqu'un itinéraire y est planifié. Dans l'application ABRP, ouvrez votre voiture, choisissez Modifier la connexion, puis Lier dans la section Générique, et collez le jeton affiché. Laissez vide pour n'envoyer aucune donnée.",
-          "notification_poll_interval": "Fréquence d'interrogation du centre de messages XPENG pour les notifications. Six requêtes par interrogation, une par catégorie\u00a0; une notification ne peut pas arriver plus tôt. Le capteur enregistre le délai réel sous `delay_s`.",
-          "teslamate_provider_enabled": "Exécuter une API compatible Tesla sur le port ci-dessous afin que TeslaMate puisse enregistrer cette voiture comme si c'était une Tesla. En lecture seule\u00a0: aucune route de commande n'est servie, cette option ne peut donc ni déplacer ni déverrouiller la voiture. Désactivée par défaut.",
+          "notification_poll_interval": "Fréquence d'interrogation du centre de messages XPENG pour les notifications. Six requêtes par interrogation, une par catégorie ; une notification ne peut pas arriver plus tôt. Le capteur enregistre le délai réel sous `delay_s`.",
+          "teslamate_provider_enabled": "Exécuter une API compatible Tesla sur le port ci-dessous afin que TeslaMate puisse enregistrer cette voiture comme si c'était une Tesla. En lecture seule : aucune route de commande n'est servie, cette option ne peut donc ni déplacer ni déverrouiller la voiture. Désactivée par défaut.",
           "teslamate_provider_port": "Port sur lequel le fournisseur écoute, joignable depuis le conteneur ou l'hôte TeslaMate. Ne doit pas être 8123 (Home Assistant lui-même). 8200 est la valeur par défaut pour éviter tout conflit avec l'interface web de TeslaMate sur 4000.",
-          "teslamate_provider_token": "Secret partagé. Copiez-le dans la variable d'environnement TOKEN de TeslaMate\u00a0; TeslaMate l'envoie comme jeton porteur à chaque requête et le fournisseur rejette toute autre valeur. Généré à la première consultation — si vous le changez, TeslaMate doit se reconnecter.",
-          "legacy_entities": "Désactivez pour des entités de volet et un interrupteur de charge unifiés. Retire les anciens boutons appairés et les capteurs en double\u00a0; mettez d'abord à jour les automatisations. Réactivez pour restaurer les entités héritées.",
+          "teslamate_provider_token": "Secret partagé. Copiez-le dans la variable d'environnement TOKEN de TeslaMate ; TeslaMate l'envoie comme jeton porteur à chaque requête et le fournisseur rejette toute autre valeur. Généré à la première consultation — si vous le changez, TeslaMate doit se reconnecter.",
+          "legacy_entities": "Désactivez pour des entités de volet et un interrupteur de charge unifiés. Retire les anciens boutons appairés et les capteurs en double ; mettez d'abord à jour les automatisations. Réactivez pour restaurer les entités héritées.",
           "charge_port_controls": "Désactivez pour une trappe de recharge manuelle. L'entité de volet de la trappe de recharge continue de remonter son état, sans actions d'ouverture ni de fermeture.",
           "tyre_pressure_unit": "Comment les quatre capteurs de pression des pneus sont affichés : le système d'unités de Home Assistant, ou une unité fixe kPa, psi ou bar. Une unité choisie sur une entité dans ses réglages reste prioritaire.",
-          "enable_vehicle_card": "Facultative, désactivée par défaut. Enregistre une ressource de carte partagée, la met à jour avec l'intégration et migre les ressources de carte /local/ héritées correspondantes. En mode ressource YAML, elle charge le module globalement\u00a0; supprimez une fois toute ancienne ressource XPENG manuelle du YAML. Désactiver cette option pour tous les véhicules, ou retirer le dernier véhicule l'ayant activée, supprime la ressource gérée. Les dispositions des tableaux de bord ne sont jamais modifiées."
+          "enable_vehicle_card": "Facultative, désactivée par défaut. Enregistre une ressource de carte partagée, la met à jour avec l'intégration et migre les ressources de carte /local/ héritées correspondantes. En mode ressource YAML, elle charge le module globalement ; supprimez une fois toute ancienne ressource XPENG manuelle du YAML. Désactiver cette option pour tous les véhicules, ou retirer le dernier véhicule l'ayant activée, supprime la ressource gérée. Les dispositions des tableaux de bord ne sont jamais modifiées."
         }
       },
       "groups": {
         "title": "Autorisations de commande par groupe de capacités",
-        "description": "Chaque groupe est indépendant. Full autorise ses commandes, Read only conserve ses entités et leur état mais refuse toute commande, et Disabled ne les crée pas du tout.\n\nLes groupes sont divisés selon ce qu'une action fait à la voiture plutôt que par sous-système\u00a0: c'est pourquoi le verrouillage et le déverrouillage ne sont pas dans le même groupe — le verrouillage ne fait que retirer l'accès, le déverrouillage livre la voiture.",
+        "description": "Chaque groupe est indépendant. Full autorise ses commandes, Read only conserve ses entités et leur état mais refuse toute commande, et Disabled ne les crée pas du tout.\n\nLes groupes sont divisés selon ce qu'une action fait à la voiture plutôt que par sous-système : c'est pourquoi le verrouillage et le déverrouillage ne sont pas dans le même groupe — le verrouillage ne fait que retirer l'accès, le déverrouillage livre la voiture.",
         "data": {
           "queries": "Requêtes et données",
           "comfort": "Confort et climatisation",
@@ -233,7 +234,7 @@
     },
     "error": {
       "cert_files_missing": "Un ou plusieurs fichiers de certificat manquent dans ce répertoire. Il doit contenir ca-chain.crt, client-cert-0.pem et client-key.pem.",
-      "token_required": "Un jeton d'au moins 8 caractères est requis\u00a0: le fournisseur est joignable sur le réseau et TeslaMate s'authentifie avec cette valeur.",
+      "token_required": "Un jeton d'au moins 8 caractères est requis : le fournisseur est joignable sur le réseau et TeslaMate s'authentifie avec cette valeur.",
       "invalid_port": "Saisissez un port entre 1 et 65535.",
       "port_conflict": "Le port 8123 est le serveur HTTP de Home Assistant lui-même. Choisissez un autre port, par exemple 8200.",
       "invalid_abrp_token": "Cela ne ressemble pas à un jeton ABRP. Collez le jeton affiché par ABRP pour la connexion générique (lettres, chiffres et tirets), ou laissez le champ vide."
@@ -716,7 +717,7 @@
         "step": {
           "confirm": {
             "title": "Réimporter les jetons XPENG",
-            "description": "Les identifiants XPENG de **{entry}** (VIN `{vin}`) ont expiré et n'ont pas pu être renouvelés automatiquement\u00a0; les entités du véhicule ont donc cessé de se mettre à jour.\n\nHome Assistant ne peut pas se connecter seul\u00a0: XPENG protège la connexion par un captcha à glissière qu'une personne doit faire glisser dans un vrai navigateur pour le résoudre.\n\n**1.** Sur un ordinateur, réexécutez l'outil d'onboarding\u00a0:\n\n```\npython3 tools/onboard_email_login.py \\\n    --email YOUR_EMAIL --password 'YOUR_PASSWORD' \\\n    --save --mqtt\n```\n\nFaites glisser le curseur une fois lorsque le navigateur s'ouvre.\n\n**2.** Collez les deux fichiers qu'il a écrits ci-dessous, puis validez. Les deux sont nécessaires\u00a0: le tenant contient l'identité de l'appareil à laquelle les jetons ont été scellés.\n\nTutoriel complet\u00a0: https://github.com/xpengtoolkit/xpengtoolkit#setup",
+            "description": "Les identifiants XPENG de **{entry}** (VIN `{vin}`) ont expiré et n'ont pas pu être renouvelés automatiquement ; les entités du véhicule ont donc cessé de se mettre à jour.\n\nHome Assistant ne peut pas se connecter seul : XPENG protège la connexion par un captcha à glissière qu'une personne doit faire glisser dans un vrai navigateur pour le résoudre.\n\n**1.** Sur un ordinateur, réexécutez l'outil d'onboarding :\n\n```\npython3 tools/onboard_email_login.py \\\n    --email YOUR_EMAIL --password 'YOUR_PASSWORD' \\\n    --save --mqtt\n```\n\nFaites glisser le curseur une fois lorsque le navigateur s'ouvre.\n\n**2.** Collez les deux fichiers qu'il a écrits ci-dessous, puis validez. Les deux sont nécessaires : le tenant contient l'identité de l'appareil à laquelle les jetons ont été scellés.\n\nTutoriel complet : https://github.com/xpengtoolkit/xpengtoolkit#setup",
             "data": {
               "tokens_json": "Contenu de xpeng_tokens.json",
               "tokens_path": "…ou son chemin sur l'hôte Home Assistant",
@@ -730,7 +731,7 @@
           }
         },
         "abort": {
-          "entry_gone": "Cette entrée d'intégration n'existe plus\u00a0; il n'y avait donc rien à réparer."
+          "entry_gone": "Cette entrée d'intégration n'existe plus ; il n'y avait donc rien à réparer."
         }
       }
     },
@@ -754,23 +755,23 @@
           }
         },
         "abort": {
-          "entry_gone": "Cette entrée d'intégration n'existe plus\u00a0; il n'y avait donc rien à réparer."
+          "entry_gone": "Cette entrée d'intégration n'existe plus ; il n'y avait donc rien à réparer."
         }
       }
     }
   },
   "exceptions": {
     "command_not_sent": {
-      "message": "La commande n'a pas été envoyée car la connexion MQTT XPENG est indisponible. Vérifiez «\u00a0MQTT connecté\u00a0» et réessayez."
+      "message": "La commande n'a pas été envoyée car la connexion MQTT XPENG est indisponible. Vérifiez « MQTT connecté » et réessayez."
     },
     "invalid_seat_option": {
-      "message": "Le réglage du siège «\u00a0{option}\u00a0» n'est pas pris en charge par cette commande."
+      "message": "Le réglage du siège « {option} » n'est pas pris en charge par cette commande."
     },
     "charge_port_control_disabled": {
       "message": "Les commandes à distance de la trappe de recharge sont désactivées pour ce véhicule. N'activez les commandes de trappe de recharge motorisée que si le véhicule les prend en charge."
     },
     "invalid_climate_option": {
-      "message": "Réglage de climatisation non pris en charge\u00a0: {option}."
+      "message": "Réglage de climatisation non pris en charge : {option}."
     },
     "pet_mode_rear_seat_reminder": {
       "message": "Le mode animal ne peut pas être activé à distance tant que le rappel de siège arrière est activé dans le véhicule (code {code})."
@@ -794,7 +795,7 @@
       "message": "La prise en charge de {mode} par ce véhicule n'est pas confirmée."
     },
     "climate_start_partial": {
-      "message": "La consigne de température a été mise à jour, mais l'alimentation de la climatisation n'a pas pu être confirmée\u00a0: {error}. Vérifiez l'état du véhicule avant de réessayer."
+      "message": "La consigne de température a été mise à jour, mais l'alimentation de la climatisation n'a pas pu être confirmée : {error}. Vérifiez l'état du véhicule avant de réessayer."
     }
   }
 }

@@ -75,12 +75,21 @@ async def async_register_panel(hass: HomeAssistant) -> None:
                 embed_iframe=False,
             )
             state["panel_registered"] = True
+            _LOGGER.info("XPENG Data panel registered")
         except ValueError:
             # Already registered (a reload), or a path collision. Either way the
             # panel's module URL is unchanged for this process.
             state["panel_registered"] = True
         except Exception:  # noqa: BLE001 - the car must work without its panel
             _LOGGER.exception("Unable to register the XPENG Data panel")
+
+
+async def async_sync_panel(hass: HomeAssistant, enabled: bool) -> None:
+    """Show the sidebar entry exactly while local recording is enabled."""
+    if enabled:
+        await async_register_panel(hass)
+    else:
+        await async_remove_panel(hass)
 
 
 async def async_remove_panel(hass: HomeAssistant) -> None:
@@ -92,6 +101,7 @@ async def async_remove_panel(hass: HomeAssistant) -> None:
         from homeassistant.components import frontend
 
         frontend.async_remove_panel(hass, PANEL_URL, warn_if_unknown=False)
+        _LOGGER.info("XPENG Data panel removed")
     except Exception:  # noqa: BLE001
         _LOGGER.debug("could not remove the XPENG Data panel", exc_info=True)
     state["panel_registered"] = False

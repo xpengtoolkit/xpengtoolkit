@@ -173,7 +173,8 @@
           "legacy_entities": "Alte Buttons und doppelte Sensoren beibehalten",
           "charge_port_controls": "Steuerung des motorisierten Ladeanschlusses",
           "tyre_pressure_unit": "Einheit für den Reifendruck",
-          "enable_vehicle_card": "XPENG-Fahrzeug-Dashboardkarte installieren und verwalten"
+          "enable_vehicle_card": "XPENG-Fahrzeug-Dashboardkarte installieren und verwalten",
+          "cardata_enabled": "Lokale Aufzeichnung (XPENG-Data-Panel)"
         },
         "data_description": {
           "command_mode": "Read only, Safe, Safe Plus und Full access sind Voreinstellungen; Custom öffnet einen zweiten Bildschirm und lässt dich jede Fähigkeitsgruppe auf Full, Read only oder Disabled setzen. Eine Installation, die nie konfiguriert wurde, bleibt bei Full access, daher kann eine Änderung hier einer Automatisierung nicht überraschend eine Fähigkeit entziehen.",
