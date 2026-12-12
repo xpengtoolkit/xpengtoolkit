@@ -8,6 +8,7 @@
     horn: ["button", "honk_horn"], flash: ["button", "flash_lights"], wake: ["button", "wake_vehicle"],
     refresh: ["button", "force_update"], parking_lights: ["switch", "parking_lights"],
     guard: ["switch", "x_guard"], charging: ["switch", "charging"], charge_limit: ["number", "charge_limit"],
+    charge_current_limit: ["number", "charge_current_limit"], trunk_power: ["switch", "trunk_power"],
     charge_state: ["sensor", "charging_state"], charge_power: ["sensor", "charge_power"],
     charge_time: ["sensor", "charge_time_remaining"], plugged_in: ["binary_sensor", "plugged_in"],
     cabin: ["sensor", "cabin_temperature"], outside: ["sensor", "weather_at_vehicle"],
@@ -94,6 +95,7 @@
         }
         const key = ev.target.dataset.key; if (!key) return;
         if (key === "charge_limit") this._send({key, service:"number.set_value", data:{value:Number(ev.target.value)}, label:"Set charge limit"});
+        if (key === "charge_current_limit") this._send({key, service:"number.set_value", data:{value:Number(ev.target.value)}, label:"Set AC charge current"});
         if (key === "temperature") this._send({key:"climate", service:"climate.set_temperature", data:{temperature:this._temperatureExtremes()[ev.target.value.trim().toUpperCase()]??Number(ev.target.value)}, label:"Set target temperature"});
         if (key === "fan_mode") this._send({key:"climate", service:"climate.set_fan_mode", data:{fan_mode:ev.target.value}, label:"Set fan speed"});
         if (key === "preset_mode") this._send({key:"climate", service:"climate.set_preset_mode", data:{preset_mode:ev.target.value}, label:"Set climate preset"});
@@ -101,6 +103,7 @@
       this.shadowRoot.addEventListener("input", (ev) => {
         if (ev.target.dataset.navField) { this._navDraft = {...(this._navDraft||{}), [ev.target.dataset.navField]: ev.target.value}; return; }
         if (ev.target.dataset.key === "charge_limit") this.shadowRoot.querySelector("[data-limit-preview]").textContent = `${ev.target.value}%`;
+        if (ev.target.dataset.key === "charge_current_limit") this.shadowRoot.querySelector("[data-current-preview]").textContent = `${ev.target.value}`;
       });
       this.shadowRoot.addEventListener("focusout", () => { if (this._deferred) { this._deferred = false; queueMicrotask(() => this._render()); } });
       this.shadowRoot.addEventListener("keydown", (ev) => {
@@ -581,29 +584,31 @@
     }
     _controls() {
       if (this.config.compact !== false) return this._compactControls();
-      const locked = this._state("lock"), c = this._entity("climate"), buttons = [];
+      const locked = this._state("lock"), c = this._entity("climate"), chg = this._entity("charging"), buttons = [];
       if (this._entity("lock")) buttons.push(this._btn(locked === "locked" ? "Unlock" : locked === "unlocked" ? "Lock" : "Door lock",locked === "locked" ? "lock-outline" : "lock-open-outline",this._action("lock",locked === "locked" ? "lock.unlock" : "lock.lock",{},locked === "locked" ? "Unlock doors" : "Lock doors",locked === "locked"),{disabled:!["locked","unlocked"].includes(locked),caption:this._human("lock")}));
       if (c) buttons.push(this._btn(c.state === "off" ? "A/C on" : "A/C off","air-conditioner",this._action("climate",c.state === "off" ? "climate.turn_on" : "climate.turn_off",{},"Air conditioning"),{active:known(c)&&c.state!=="off",disabled:!known(c)||!Number(c.attributes.supported_features),caption:this._display("cabin")}));
+      if (chg) buttons.push(this._btn(chg.state === "on" ? "Stop charging" : "Start charging",chg.state === "on" ? "battery-charging" : "battery-charging-outline",this._action("charging",chg.state === "on" ? "switch.turn_off" : "switch.turn_on",{},chg.state === "on" ? "Stop charging" : "Start charging"),{active:chg.state === "on",caption:this._state("charge_state") || this._human("charging")}));
       for (const [key,label,glyph] of [["horn","Horn","bullhorn-outline"],["flash","Flash lights","car-light-high"],["wake","Wake vehicle","power"],["refresh","Refresh data","refresh"]]) if (this._entity(key)) buttons.push(this._btn(label,glyph,this._action(key,"button.press",{},label,key === "horn"||key === "wake"),{soft:key === "wake"||key === "refresh"}));
-      return `<div class="section-head"><h3>Quick controls</h3><span class="muted">${esc(this._state("charge_state", ""))}</span></div><div class="actions">${buttons.join("")}</div><div class="section-head"><h3>Access</h3></div>${this._coverPanel("trunk","Trunk","Open")}${this._coverPanel("windows","Windows","Vent")}${this._coverPanel("charge_port","Charge port","Open")}<div class="section-head"><h3>Lights & security</h3></div>${this._switchPanel("parking_lights","Parking lights")}${this._switchPanel("guard","X-Guard")}`;
+      return `<div class="section-head"><h3>Quick controls</h3><span class="muted">${esc(this._state("charge_state", ""))}</span></div><div class="actions">${buttons.join("")}</div><div class="section-head"><h3>Access</h3></div>${this._coverPanel("trunk","Trunk","Open")}${this._coverPanel("windows","Windows","Vent")}${this._coverPanel("charge_port","Charge port","Open")}<div class="section-head"><h3>Lights & security</h3></div>${this._switchPanel("parking_lights","Parking lights")}${this._switchPanel("guard","X-Guard")}${this._switchPanel("trunk_power","Trunk power")}`;
     }
     _panelButton(key,label,glyph) {
       return `<button class="action" type="button" data-panel="${key}" ${this._busy||!this._available(key)?"disabled":""}>${icon(glyph)}<span>${esc(label)}</span><span class="caption">${esc(this._human(key))}</span></button>`;
     }
     _compactControls() {
-      const buttons=[], locked=this._state("lock"), c=this._entity("climate");
+      const buttons=[], locked=this._state("lock"), c=this._entity("climate"), chg=this._entity("charging");
       if(this._entity("lock"))buttons.push(this._btn(locked==="locked"?"Unlock":"Lock",locked==="locked"?"lock-outline":"lock-open-outline",this._action("lock",locked==="locked"?"lock.unlock":"lock.lock",{},locked==="locked"?"Unlock doors":"Lock doors",locked==="locked"),{disabled:!["locked","unlocked"].includes(locked),caption:this._human("lock")}));
       for(const[key,label,glyph]of [["windows","Windows","car-door"],["trunk","Trunk","car-back"]])if(this._features(key,3))buttons.push(this._panelButton(key,label,glyph));
       if(c)buttons.push(this._btn(c.state==="off"?"A/C on":"A/C off","air-conditioner",this._action("climate",c.state==="off"?"climate.turn_on":"climate.turn_off",{},"Air conditioning"),{disabled:!known(c)||!Number(c.attributes.supported_features),active:known(c)&&c.state!=="off"}));
+      if(chg)buttons.push(this._btn(chg.state==="on"?"Stop charging":"Start charging",chg.state==="on"?"battery-charging":"battery-charging-outline",this._action("charging",chg.state==="on"?"switch.turn_off":"switch.turn_on",{},chg.state==="on"?"Stop charging":"Start charging"),{active:chg.state==="on",caption:this._state("charge_state")||this._human("charging")}));
       for(const[key,label,glyph]of [["horn","Horn","bullhorn-outline"],["flash","Flash lights","car-light-high"]])if(this._entity(key))buttons.push(this._btn(label,glyph,this._action(key,"button.press",{},label,key==="horn")));
-      for(const[key,label,glyph]of [["parking_lights","Parking lights","car-parking-lights"],["guard","X-Guard","shield-car"]])if(this._entity(key))buttons.push(this._panelButton(key,label,glyph));
+      for(const[key,label,glyph]of [["parking_lights","Parking lights","car-parking-lights"],["guard","X-Guard","shield-car"],["trunk_power","Trunk power","power-plug"]])if(this._entity(key))buttons.push(this._panelButton(key,label,glyph));
       if(this._entity("refresh"))buttons.push(this._btn("Refresh","refresh",this._action("refresh","button.press",{},"Refresh data")));
       if(this._features("charge_port",3))buttons.push(this._panelButton("charge_port","Charge port","ev-plug-type2"));
       return `<div class="actions">${buttons.join("")}</div>`;
     }
     _panelContent() {
-      const k=this._panel,titles={windows:"Windows",trunk:"Trunk",charge_port:"Charge port",parking_lights:"Parking lights",guard:"X-Guard"};
-      return `<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-label="${titles[k]}"><div class="row"><h3>${titles[k]}</h3><span class="state">${esc(this._human(k))}</span></div>${k==="parking_lights"||k==="guard"?this._switchPanel(k,titles[k]):this._coverPanel(k,titles[k],k==="windows"?"Vent":"Open")}<div class="inline-actions"><button class="small" type="button" data-panel-close>Done</button></div></div></div>`;
+      const k=this._panel,titles={windows:"Windows",trunk:"Trunk",charge_port:"Charge port",parking_lights:"Parking lights",guard:"X-Guard",trunk_power:"Trunk power"};
+      return `<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-label="${titles[k]}"><div class="row"><h3>${titles[k]}</h3><span class="state">${esc(this._human(k))}</span></div>${k==="parking_lights"||k==="guard"||k==="trunk_power"?this._switchPanel(k,titles[k]):this._coverPanel(k,titles[k],k==="windows"?"Vent":"Open")}<div class="inline-actions"><button class="small" type="button" data-panel-close>Done</button></div></div></div>`;
     }
     _levels(key, label, kind) {
       const e = this._entity(key); if (!e) return "";
@@ -690,7 +695,10 @@
     _charging() {
       const e=this._entity("charge_limit"), value=numeric(e?.state), a=e?.attributes||{}, min=numeric(a.min), max=numeric(a.max), step=numeric(a.step);
       const valid=known(e)&&value!==null&&min!==null&&max!==null&&step!==null&&step>0;
-      return `<div class="section-head"><h3>Charging</h3><span class="muted">${esc(this._state("charge_state"))}</span></div><div class="metrics"><div class="metric"><span class="muted">Battery</span><div class="metric-value">${esc(this._display("battery"))}</div></div><div class="metric"><span class="muted">Charge power</span><div class="metric-value">${esc(this._display("charge_power",1))}</div></div></div>${e?`<div class="panel" style="margin-top:12px"><div class="row"><h3>Charge limit</h3><div class="charge-value" data-limit-preview>${value===null?"—":esc(value)}<small> %</small></div></div><input type="range" data-key="charge_limit" aria-label="Charge limit" min="${min??0}" max="${max??100}" step="${step??1}" value="${value??min??0}" ${!valid||!this._available("charge_limit")||this._busy?"disabled":""}><div class="range-labels"><span>${min??"—"}%</span><span>Release to apply</span><span>${max??"—"}%</span></div></div>`:""}${this._switchPanel("charging","Charging control")}<p class="note">Start requires a connected charger and vehicle readiness. This controls the car; your evcc charging plan stays managed by evcc.</p>${this._coverPanel("charge_port","Charge port","Open")}<div class="status-list">${this._statusRow("plugged_in","Cable",{"on":"Connected","off":"Disconnected"})}${this._statusRow("charge_time","Time remaining")}</div>`;
+      const presets=valid?[80,90,100].filter(v=>v>=min&&v<=max):[];
+      const cur=this._entity("charge_current_limit"), cval=numeric(cur?.state), ca=cur?.attributes||{}, cmin=numeric(ca.min), cmax=numeric(ca.max), cstep=numeric(ca.step);
+      const cvalid=known(cur)&&cval!==null&&cmin!==null&&cmax!==null&&cstep!==null&&cstep>0;
+      return `<div class="section-head"><h3>Charging</h3><span class="muted">${esc(this._state("charge_state"))}</span></div><div class="metrics"><div class="metric"><span class="muted">Battery</span><div class="metric-value">${esc(this._display("battery"))}</div></div><div class="metric"><span class="muted">Charge power</span><div class="metric-value">${esc(this._display("charge_power",1))}</div></div></div>${e?`<div class="panel" style="margin-top:12px"><div class="row"><h3>Charge limit</h3><div class="charge-value" data-limit-preview>${value===null?"—":esc(value)}<small> %</small></div></div><input type="range" data-key="charge_limit" aria-label="Charge limit" min="${min??0}" max="${max??100}" step="${step??1}" value="${value??min??0}" ${!valid||!this._available("charge_limit")||this._busy?"disabled":""}><div class="range-labels"><span>${min??"—"}%</span><span>Release to apply</span><span>${max??"—"}%</span></div>${presets.length?`<div class="inline-actions">${presets.map(v=>this._btn(`${v}%`,"",this._action("charge_limit","number.set_value",{value:v},`Set charge limit ${v}%`),{small:true,active:value===v,disabled:!this._available("charge_limit")})).join("")}</div>`:""}</div>`:""}${cur?`<div class="panel"><div class="row"><h3>AC charge current</h3><div class="charge-value"><span data-current-preview>${cval===null?"—":esc(cval)}</span><small> A</small></div></div><input type="range" data-key="charge_current_limit" aria-label="AC charge current" min="${cmin??6}" max="${cmax??32}" step="${cstep??1}" value="${cval??cmin??6}" ${!cvalid||!this._available("charge_current_limit")||this._busy?"disabled":""}><div class="range-labels"><span>${cmin??"—"} A</span><span>Release to apply</span><span>${cmax??"—"} A</span></div></div>`:""}${this._switchPanel("charging","Charging control")}<p class="note">Start requires a connected charger and vehicle readiness. This controls the car; your evcc charging plan stays managed by evcc.</p>${this._coverPanel("charge_port","Charge port","Open")}<div class="status-list">${this._statusRow("plugged_in","Cable",{"on":"Connected","off":"Disconnected"})}${this._statusRow("charge_time","Time remaining")}</div>`;
     }
     _statusRow(key,label,map) {if(!this._entity(key))return "";return `<div class="row"><span>${esc(label)}</span><span class="state">${esc(map?map[this._state(key)]||"Unknown":this._display(key,1))}</span></div>`;}
     _status() {

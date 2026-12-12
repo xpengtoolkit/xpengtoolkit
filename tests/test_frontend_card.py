@@ -236,6 +236,20 @@ class CardRegistrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("charging_start_rejected:", card_source)
         self.assertIn("this._formatError(error)", card_source)
 
+    def test_card_exposes_quick_charging_ac_current_and_trunk_power(self):
+        card_source = (ROOT / "custom_components/xpeng/www/xpeng-vehicle-card.js").read_text(
+            encoding="utf-8"
+        )
+        for snippet in (
+            "charge_current_limit:",
+            "trunk_power:",
+            "data-current-preview",
+            "Start charging",
+            "Stop charging",
+            "Trunk power",
+        ):
+            self.assertIn(snippet, card_source)
+
 
 if __name__ == "__main__":
     unittest.main()
