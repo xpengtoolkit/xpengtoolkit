@@ -1086,7 +1086,17 @@ class XPengDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if not isinstance(val, dict) or key == "timer":
                 continue
             if key not in _REST_MERGE_EXCLUDED_SECTIONS:
-                widget_sections[key] = val
+                # The widget reports a field it has no value for as null - a
+                # parked G6 answers {"charge": {"battery_keep_warm_status":
+                # null}, "hvac": {...}, "protectMode": {...}} (measured
+                # 2026-12-10). Merged as-is, the null overwrites the reading
+                # the push stream left there, so the climate entity, Pet mode
+                # and Battery preheating fell back to "unknown" minutes after
+                # every wake. A null is "not reported", never a value: drop it
+                # and keep what is held.
+                reported = {k: v for k, v in val.items() if v is not None}
+                if reported:
+                    widget_sections[key] = reported
                 continue
             if key != "door":
                 continue

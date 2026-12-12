@@ -244,5 +244,56 @@ class TheStatusSaysWhenItIsACache(unittest.TestCase):
         self.assertIn("state_is_restored", source)
 
 
+class TheWidgetsNullsAreNotReadings(unittest.TestCase):
+    """A null in the REST widget is "not reported" and must not erase a reading.
+
+    Measured 2026-12-10 on a parked G6: the widget answers
+    ``{"charge": {"battery_soc": 34, "battery_keep_warm_status": null}, "hvac":
+    {...}, "protectMode": {...}}``. Merged as-is, the nulls replaced the values
+    the push stream had left, and the climate entity, Pet mode and Battery
+    preheating read "unknown" a few minutes after every wake.
+    """
+
+    def _coord(self):
+        state = _state(odometer=15158, charge={
+            "battery_soc": 35, "battery_keep_warm_status": 0,
+        })
+        instant = state["msg_content"]["instant"]
+        instant["hvac"] = {"hvac_on": 0, "hvac_temp_float": 22.0}
+        instant["protectMode"] = {"protect_mode_status": 0}
+        coord = _eg._coordinator_with(state)
+        coord.last_energy_data_timestamp = datetime.now(timezone.utc) - timedelta(hours=1)
+        coord.last_data_timestamp = datetime.now(timezone.utc) - timedelta(hours=1)
+        coord.max_odometer = 15158
+        return coord
+
+    def test_nulls_keep_the_held_values(self):
+        coord = self._coord()
+        coord._merge_widget_state_if_mqtt_stale({
+            "odometer": {"total_mileage": 15160},
+            "charge": {"battery_soc": 34, "battery_keep_warm_status": None},
+            "hvac": {"hvac_on": None, "hvac_quick_warm_mode": 0},
+            "protectMode": {"protect_mode_status": None},
+        })
+        instant = coord._last_full_data["msg_content"]["instant"]
+        # The real values in the widget still win...
+        self.assertEqual(instant["charge"]["battery_soc"], 34)
+        self.assertEqual(instant["hvac"]["hvac_quick_warm_mode"], 0)
+        # ...and its nulls leave the held readings alone.
+        self.assertEqual(instant["charge"]["battery_keep_warm_status"], 0)
+        self.assertEqual(instant["hvac"]["hvac_on"], 0)
+        self.assertEqual(instant["hvac"]["hvac_temp_float"], 22.0)
+        self.assertEqual(instant["protectMode"]["protect_mode_status"], 0)
+
+    def test_an_all_null_section_is_not_merged(self):
+        coord = self._coord()
+        coord._merge_widget_state_if_mqtt_stale({
+            "odometer": {"total_mileage": 15160},
+            "protectMode": {"protect_mode_status": None},
+        })
+        instant = coord._last_full_data["msg_content"]["instant"]
+        self.assertEqual(instant["protectMode"], {"protect_mode_status": 0})
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
