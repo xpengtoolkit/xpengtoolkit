@@ -37,6 +37,7 @@ export default defineConfig({
           { text: "Notifications", link: "/guide/notifications" },
           { text: "Languages", link: "/guide/translations" },
           { text: "EVCC", link: "/guide/evcc" },
+          { text: "XPENG Data (local history)", link: "/guide/xpeng-data" },
         ],
       },
       {

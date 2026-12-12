@@ -160,6 +160,15 @@ Both sets are listed in [Entities](../reference/entities), and
 XPENG's Message Centre notifications are exposed too, as a sensor and a bus event,
 because they do not travel over MQTT — see [Notifications](./notifications).
 
+### Local history and backfill
+
+The same telemetry can be recorded locally and explored in the **XPENG Data**
+panel (trips, charging, battery, reports, and an OpenStreetMap route per trip).
+It is opt-in, and it can backfill the month before installation from an XPENG
+Data Act export. See [XPENG Data](./xpeng-data), including the table showing
+which signals the GDPR export has that local recording does not (and the one
+thing it never has: GPS).
+
 ## Requirements
 
 - Home Assistant 2024.7 or newer

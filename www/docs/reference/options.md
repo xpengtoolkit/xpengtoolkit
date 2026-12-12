@@ -28,6 +28,7 @@ directory (see [Certificate directory](#certificate-directory)).
 | `capture_enabled` | Record raw MQTT frames to a file | off | on / off |
 | `capture_path` | Capture directory | `/share/xpeng-can` | absolute path |
 | `capture_topics` | Topics to capture | empty | free text, one per line or comma-separated |
+| `cardata_enabled` | Local recording (XPENG Data panel) | off | on / off |
 | `token_file` | Login token file (legacy) | empty | absolute path |
 | `tenant_file` | Tenant cache file (legacy) | `/config/custom_components/xpeng/xpeng_tenant.json` | absolute path |
 | `cert_dir` | Certificate directory | `/config/custom_components/xpeng/certs` | absolute path holding three PEM files |
