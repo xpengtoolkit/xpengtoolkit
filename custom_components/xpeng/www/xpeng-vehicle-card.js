@@ -519,6 +519,34 @@
       if (service === "set_preset_mode" && !e.attributes.preset_modes?.includes(a.data.preset_mode)) throw new Error("Unsupported climate preset.");
       return {id,domain,service};
     }
+    _formatError(error) {
+      const raw = String(error?.message || "").trim();
+      const key = error?.translation_key || (/^[a-z][a-z0-9_]+$/.test(raw) ? raw : "");
+      if (key) {
+        const localized = this._hass?.localize?.(`component.xpeng.exceptions.${key}.message`);
+        if (localized && !localized.includes("{")) return localized;
+        const feedback = this._entity("feedback");
+        const fbRejected = known(feedback) && feedback.attributes.code !== undefined && Number(feedback.attributes.code) !== 200;
+        const fallbacks = {
+          charging_start_rejected: "Charging could not be started. Check that the cable is connected and the charging station is ready.",
+          vehicle_command_rejected: "The vehicle rejected the command. Check the vehicle state and command feedback for details.",
+          command_not_confirmed: "The vehicle did not confirm the command. Check connectivity and the current vehicle state before trying again.",
+          command_not_sent: "The command was not sent because the XPENG MQTT connection is unavailable. Check MQTT connected and try again.",
+          command_response_invalid: "The vehicle returned an unexpected command response. Check command feedback for details.",
+          pet_mode_rear_seat_reminder: "Pet mode cannot be enabled remotely while Rear Seat Reminder is enabled in the vehicle.",
+          charge_port_control_disabled: "Remote charge-port controls are disabled for this vehicle.",
+          climate_mode_unavailable: "This climate mode is not confirmed as supported by this vehicle.",
+          fan_speed_unverified: "Remote fan-speed control has not been verified for this vehicle.",
+          climate_start_partial: "The temperature target was updated, but A/C power could not be confirmed.",
+        };
+        if (key in fallbacks) {
+          return fbRejected && (key === "charging_start_rejected" || key === "vehicle_command_rejected")
+            ? feedback.state
+            : fallbacks[key];
+        }
+      }
+      return raw || "The vehicle command failed.";
+    }
     async _send(a) {
       if (this._busy) return;
       try {
@@ -526,7 +554,7 @@
         this._panel = null; this._busy = true; this._message = {text:`${a.label || "Command"} · sending…`}; this._render();
         await this._hass.callService(domain, service, {...(data || a.data)}, targetless?undefined:{entity_id:id});
         this._message = {text:a.service === "xpeng.send_navigation" ? "Destination sent. The car plans the route; the card appears on the head unit when it is received." : "Request sent. Vehicle feedback and measured state appear below."};
-      } catch (error) { this._message = {text:error.message || "The vehicle command failed.", error:true}; }
+      } catch (error) { this._message = {text:this._formatError(error), error:true}; }
       finally { this._busy = false; this._render(); }
     }
     _age(value) {

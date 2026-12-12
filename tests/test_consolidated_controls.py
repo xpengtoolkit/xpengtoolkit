@@ -432,6 +432,53 @@ class ChargingTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(first, second)
         self.assertEqual(seen, [1, 0])
 
+    async def test_charging_command_triggers_passive_refresh_on_success_and_10401(self):
+        wait_fn = Mock(
+            return_value={
+                "service_type": 4,
+                "msg_type": 1,
+                "msg_content": {"code": 200},
+            }
+        )
+        send_fn = Mock()
+        c = coordinator()
+        e = switch.XPengChargingSwitch(
+            c, SimpleNamespace(send_command_wait=wait_fn, send_command=send_fn)
+        )
+        await e.async_turn_on()
+        send_fn.assert_called_once_with(VIN, 19, {}, 4)
+
+        send_fn.reset_mock()
+        wait_fn.return_value = {
+            "service_type": 4,
+            "msg_type": 1,
+            "msg_content": {"code": 10401},
+        }
+        with self.assertRaises(Error) as exc:
+            await e.async_turn_on()
+        self.assertEqual(exc.exception.key, "charging_start_rejected")
+        send_fn.assert_called_once_with(VIN, 19, {}, 4)
+
+        send_fn.reset_mock()
+        c.command_policy = policy.CommandPolicy(
+            groups={"charging": "full", "queries": "disabled"}
+        )
+        wait_fn.return_value = {
+            "service_type": 4,
+            "msg_type": 1,
+            "msg_content": {"code": 200},
+        }
+        await e.async_turn_off()
+        send_fn.assert_not_called()
+
+    def test_entity_device_info_passes_model_id_via_constructor(self):
+        entity_source = (
+            Path(__file__).resolve().parents[1] / "custom_components/xpeng/entity.py"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn('device["model_id"] =', entity_source)
+        self.assertIn('kwargs["model_id"] = info.model_family', entity_source)
+        self.assertIn("DeviceInfo(**kwargs)", entity_source)
+
 
 class LayoutTests(unittest.TestCase):
     def test_compact_mode_preserves_raw_fan_speed_telemetry(self):
