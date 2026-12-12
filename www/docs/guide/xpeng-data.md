@@ -55,6 +55,27 @@ on the **Backfill** tab. The importer:
 Every remaining CSV column is archived at one row per minute per dataset, in
 addition to the derived trips and charges.
 
+### Automatic pull from EVConduit
+
+If your exports are also stored in an [EVConduit](https://evconduit.com) account,
+XPENG Data can fetch them without touching the folder. Enter the **API key from
+your EVConduit profile** — in **Settings → Devices & Services → Xpengtk →
+Configure** (EVConduit API key, EVConduit API base URL, and *Pull export files
+from EVConduit*), or on the Backfill tab, which writes the same options. The key
+is the same one the EVConduit Home Assistant integration uses. Every six hours it:
+
+1. lists `GET /api/v1/xpeng/export-files` (read-only, `updated_since` watermark,
+   no other endpoint is called);
+2. skips a file whose rolling window — including its newest day — is already
+   recorded;
+3. downloads the rest through the short-lived signed URL the listing returns
+   (no key is held open for the transfer) and imports them exactly like a folder
+   ZIP.
+
+The key needs no write scope and is stored in the config entry; **Remove key**
+clears it. `Pull now` runs the same cycle immediately. A listing is one request
+per page and the signed download does not spend the API-key rate limit.
+
 ## GPS tracks
 
 A Data Act export contains **no coordinates**. If GPSLogger writes its database

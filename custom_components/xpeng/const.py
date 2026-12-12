@@ -180,11 +180,17 @@ CONF_CARDATA_IMPORT_DIR: Final = "cardata_import_dir"
 #: `<config>/gps/gpslogger.db` and a name containing XPENG/XPG/G6.
 CONF_CARDATA_GPS_DB: Final = "cardata_gps_db"
 CONF_CARDATA_GPS_DEVICE: Final = "cardata_gps_device"
+#: Optional pull of stored export ZIPs from EVConduit's read-only data API. The
+#: key is the same one the EVConduit Home Assistant integration uses.
+CONF_CARDATA_EVCONDUIT_ENABLED: Final = "cardata_evconduit_enabled"
+CONF_CARDATA_EVCONDUIT_URL: Final = "cardata_evconduit_url"
+CONF_CARDATA_EVCONDUIT_KEY: Final = "cardata_evconduit_key"
 
 DEFAULT_CARDATA_ENABLED: Final = False
 DEFAULT_CARDATA_CURRENCY: Final = "AUD"
 DEFAULT_CARDATA_RETENTION_DAYS: Final = 730
 DEFAULT_CARDATA_IMPORT_DIR: Final = "/share/xpeng-data"
+DEFAULT_CARDATA_EVCONDUIT_URL: Final = "https://backend.evconduit.com"
 
 # Command permissions. The per-group option keys ARE the group names
 # ("access", "charging", ...) - see command_policy.ALL_GROUPS - so the shape

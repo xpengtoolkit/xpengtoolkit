@@ -682,6 +682,20 @@
         </section>
 
         <section class="card">
+          <div class="card-head"><h2>EVConduit auto-pull</h2><span class="muted">${data.evconduit?.last ? `checked ${esc(ago(data.evconduit.last.at))}` : "not checked yet"}</span></div>
+          <label class="check"><input type="checkbox" data-evc-enabled ${data.evconduit?.enabled ? "checked" : ""}> Pull new export files automatically (every 6 h)</label>
+          <input class="gps-device" data-evc-url value="${esc(data.evconduit?.url || "https://backend.evconduit.com")}" placeholder="https://backend.evconduit.com">
+          <input class="gps-device" type="password" data-evc-key placeholder="${data.evconduit?.configured ? "API key saved — leave blank to keep it" : "EVConduit API key (evc_…)"}">
+          <button class="chip" data-evc-save>Save</button>
+          <button class="chip on" data-evc-pull>Pull now</button>
+          ${data.evconduit?.configured ? `<button class="link" data-evc-clear>Remove key</button>` : ""}
+          <p class="muted small-note">The key is from your EVConduit profile (the same key the EVConduit
+          integration uses). Only the read-only <code>/v1/xpeng/export-files</code> list is called; each
+          ZIP is fetched through its short-lived signed URL. Files whose window is already recorded are skipped.</p>
+          ${data.evconduit?.last?.error ? `<div class="error">${esc(data.evconduit.last.error)}</div>` : ""}
+        </section>
+
+        <section class="card">
           <div class="card-head"><h2>GPSLogger tracks</h2><span class="muted">${num(data.gps?.tracks)} mapped</span></div>
           ${data.gps?.available
             ? `<p class="muted small-note">Positions for backfilled trips come from
@@ -704,6 +718,52 @@
           track. The export has no coordinates of its own, so a backfilled trip has no map.
           Re-importing an overlapping window is idempotent.</p>
         </section>`;
+    }
+
+    async _saveEvconduit() {
+      const enabled = this.shadowRoot.querySelector("[data-evc-enabled]")?.checked === true;
+      const url = this.shadowRoot.querySelector("[data-evc-url]")?.value?.trim();
+      const key = this.shadowRoot.querySelector("[data-evc-key]")?.value?.trim();
+      const body = { evconduit_enabled: enabled, evconduit_url: url };
+      if (key) body.evconduit_key = key;
+      try {
+        await this._hass.callApi("POST", `${ENDPOINT}/settings`, body);
+        this._cache = {};
+        await this._loadMeta();
+        await this._load(true);
+      } catch (err) {
+        window.alert(`Could not save EVConduit settings: ${err?.message || err}`);
+      }
+    }
+
+    async _clearEvconduit() {
+      if (!window.confirm("Remove the stored EVConduit API key and stop auto-pull?")) return;
+      try {
+        await this._hass.callApi("POST", `${ENDPOINT}/settings`, {
+          evconduit_clear_key: true, evconduit_enabled: false,
+        });
+        this._cache = {};
+        await this._loadMeta();
+        await this._load(true);
+      } catch (err) {
+        window.alert(`Could not clear the key: ${err?.message || err}`);
+      }
+    }
+
+    async _pullEvconduit() {
+      try {
+        const result = await this._hass.callApi("POST", `${ENDPOINT}/import/evconduit`, {});
+        this._cache[`import:${this._days}`] = null;
+        await this._load(true);
+        window.alert(
+          result.enabled === false
+            ? "Enable auto-pull and save a key first."
+            : `${num(result.downloaded)} downloaded, ${num(result.skipped)} skipped, ${num(result.checked)} listed.` +
+              (result.error ? `\nError: ${result.error}` : ""),
+        );
+      } catch (err) {
+        window.alert(`EVConduit pull failed: ${err?.message || err}`);
+      }
     }
 
     async _attachGps() {
@@ -1000,6 +1060,12 @@
       if (attach) attach.addEventListener("click", () => this._attachGps());
       const gpsDevice = this.shadowRoot.querySelector("[data-gps-device]");
       if (gpsDevice) gpsDevice.addEventListener("change", () => this._setGpsDevice(gpsDevice.value));
+      const evcSave = this.shadowRoot.querySelector("[data-evc-save]");
+      if (evcSave) evcSave.addEventListener("click", () => this._saveEvconduit());
+      const evcPull = this.shadowRoot.querySelector("[data-evc-pull]");
+      if (evcPull) evcPull.addEventListener("click", () => this._pullEvconduit());
+      const evcClear = this.shadowRoot.querySelector("[data-evc-clear]");
+      if (evcClear) evcClear.addEventListener("click", () => this._clearEvconduit());
       const enable = this.shadowRoot.querySelector("[data-enable]");
       if (enable) enable.addEventListener("click", () => this._enableRecording());
       const disable = this.shadowRoot.querySelector("[data-disable]");
@@ -1139,6 +1205,8 @@
       border-radius: 8px; border: 1px solid var(--xc-border); background: var(--xc-card);
       color: var(--xc-fg); font-size: 13px; }
     .recording-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+    .check { display: flex; align-items: center; gap: 8px; font-size: 13px; margin: 4px 0 10px; }
+    .check input { width: auto; }
     .imports .file-cell { text-align: left; max-width: 260px; overflow-wrap: anywhere; }
     @media (max-width: 860px) {
       .kpis, .kpis.small { grid-template-columns: repeat(2, minmax(0, 1fr)); }

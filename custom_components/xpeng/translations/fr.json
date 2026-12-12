@@ -174,7 +174,10 @@
           "charge_port_controls": "Commandes de la trappe de recharge motorisée",
           "tyre_pressure_unit": "Unité de pression des pneus",
           "enable_vehicle_card": "Installer et gérer la carte de tableau de bord XPENG Vehicle",
-          "cardata_enabled": "Enregistrement local (panneau XPENG Data)"
+          "cardata_enabled": "Enregistrement local (panneau XPENG Data)",
+          "cardata_evconduit_enabled": "Récupérer les fichiers d'export depuis EVConduit (facultatif)",
+          "cardata_evconduit_url": "URL de base de l'API EVConduit",
+          "cardata_evconduit_key": "Clé API EVConduit (pour l'import automatique)"
         },
         "data_description": {
           "command_mode": "Read only, Safe, Safe Plus et Full access sont des préréglages ; Custom ouvre un second écran et vous permet de régler chaque groupe de capacités sur Full, Read only ou Disabled. Une installation qui n'a jamais été configurée reste en Full access, donc ce changement ne peut pas retirer une capacité à une automatisation à l'improviste.",

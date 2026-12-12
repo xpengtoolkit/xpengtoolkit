@@ -24,6 +24,9 @@ from . import cardata_store
 from .const import (
     CONF_CARDATA_CURRENCY,
     CONF_CARDATA_ENABLED,
+    CONF_CARDATA_EVCONDUIT_ENABLED,
+    CONF_CARDATA_EVCONDUIT_KEY,
+    CONF_CARDATA_EVCONDUIT_URL,
     CONF_CARDATA_GPS_DB,
     CONF_CARDATA_GPS_DEVICE,
     CONF_CARDATA_IMPORT_DIR,
@@ -515,6 +518,23 @@ class CardataGpsView(_CardataView):
         return web.json_response(result or {"attached": 0, "available": False})
 
 
+class CardataEvconduitPullView(_CardataView):
+    """Pull new export ZIPs from EVConduit now instead of on the next tick."""
+
+    url = "/api/xpeng/cardata/import/evconduit"
+    name = "api:xpeng:cardata:import:evconduit"
+
+    async def post(self, request: web.Request) -> web.Response:
+        user = request.get("hass_user")
+        if user is not None and not getattr(user, "is_admin", False):
+            raise web.HTTPForbidden(reason="Administrator only")
+        importer = importer_for(self.hass)
+        if importer is None:
+            raise web.HTTPServiceUnavailable(reason="Local recording is not enabled")
+        result = await self.hass.async_add_executor_job(importer.pull_evconduit)
+        return web.json_response(result or {"enabled": False})
+
+
 class CardataSettingsView(_CardataView):
     """Update the recorder's own options from the panel.
 
@@ -570,6 +590,23 @@ class CardataSettingsView(_CardataView):
             options[CONF_CARDATA_RETENTION_DAYS] = days
         if "enabled" in body:
             options[CONF_CARDATA_ENABLED] = bool(body.get("enabled"))
+        if "evconduit_enabled" in body:
+            options[CONF_CARDATA_EVCONDUIT_ENABLED] = bool(body.get("evconduit_enabled"))
+        if "evconduit_url" in body:
+            url = str(body.get("evconduit_url") or "").strip()
+            if not url.startswith(("https://", "http://")) or len(url) > 300:
+                raise web.HTTPBadRequest(
+                    reason="evconduit_url must be an http(s) origin"
+                )
+            options[CONF_CARDATA_EVCONDUIT_URL] = url.rstrip("/")
+        if body.get("evconduit_clear_key"):
+            options.pop(CONF_CARDATA_EVCONDUIT_KEY, None)
+        if "evconduit_key" in body:
+            key = str(body.get("evconduit_key") or "").strip()
+            if key:
+                if len(key) > 200:
+                    raise web.HTTPBadRequest(reason="evconduit_key is too long")
+                options[CONF_CARDATA_EVCONDUIT_KEY] = key
         if "gps_db" in body:
             path = str(body.get("gps_db") or "").strip()
             if not path.startswith("/") or len(path) > 300:
@@ -602,6 +639,7 @@ VIEWS: tuple[type[_CardataView], ...] = (
     CardataImportView,
     CardataImportScanView,
     CardataGpsView,
+    CardataEvconduitPullView,
 )
 
 

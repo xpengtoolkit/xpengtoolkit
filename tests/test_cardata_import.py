@@ -54,6 +54,13 @@ def _package() -> types.ModuleType:
     spec.loader.exec_module(export)
     setattr(package, "cardata_export", export)
     spec = importlib.util.spec_from_file_location(
+        "xpengtest.cardata_evconduit", PKG / "cardata_evconduit.py"
+    )
+    evconduit = importlib.util.module_from_spec(spec)
+    sys.modules["xpengtest.cardata_evconduit"] = evconduit
+    spec.loader.exec_module(evconduit)
+    setattr(package, "cardata_evconduit", evconduit)
+    spec = importlib.util.spec_from_file_location(
         "xpengtest.cardata_gps", PKG / "cardata_gps.py"
     )
     gps_module = importlib.util.module_from_spec(spec)

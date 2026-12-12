@@ -24,6 +24,7 @@ from homeassistant.helpers.selector import (
     SelectSelectorMode,
     TextSelector,
     TextSelectorConfig,
+    TextSelectorType,
 )
 
 from .abrp import valid_token
@@ -58,6 +59,9 @@ from .const import (
     CONF_AUTH_METHOD,
     CONF_CAPTURE_ENABLED,
     CONF_CARDATA_ENABLED,
+    CONF_CARDATA_EVCONDUIT_ENABLED,
+    CONF_CARDATA_EVCONDUIT_KEY,
+    CONF_CARDATA_EVCONDUIT_URL,
     CONF_CAPTURE_PATH,
     CONF_CAPTURE_TOPICS,
     CONF_TESLAMATE_ENABLED,
@@ -90,6 +94,7 @@ from .const import (
     CONF_XPENG_PASSWORD,
     DEFAULT_CAPTURE_PATH,
     DEFAULT_CARDATA_ENABLED,
+    DEFAULT_CARDATA_EVCONDUIT_URL,
     DEFAULT_TESLAMATE_PORT,
     DEFAULT_CERT_DIR,
     DEFAULT_COMMAND_MODE,
@@ -1701,6 +1706,25 @@ class XPengOptionsFlow(OptionsFlow):
                             )
                         ),
                     ): bool,
+                    vol.Optional(
+                        CONF_CARDATA_EVCONDUIT_ENABLED,
+                        default=bool(
+                            current.get(CONF_CARDATA_EVCONDUIT_ENABLED, False)
+                        ),
+                    ): bool,
+                    vol.Optional(
+                        CONF_CARDATA_EVCONDUIT_URL,
+                        default=str(
+                            current.get(CONF_CARDATA_EVCONDUIT_URL)
+                            or DEFAULT_CARDATA_EVCONDUIT_URL
+                        ),
+                    ): TextSelector(TextSelectorConfig(type=TextSelectorType.URL)),
+                    vol.Optional(
+                        CONF_CARDATA_EVCONDUIT_KEY,
+                        default=str(
+                            current.get(CONF_CARDATA_EVCONDUIT_KEY) or ""
+                        ),
+                    ): TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD)),
                     vol.Optional(
                         CONF_LEGACY_ENTITIES, default=current[CONF_LEGACY_ENTITIES]
                     ): bool,

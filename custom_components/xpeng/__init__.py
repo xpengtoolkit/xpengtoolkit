@@ -35,6 +35,9 @@ from .const import (
     CONF_CAPTURE_TOPICS,
     CONF_CARDATA_CURRENCY,
     CONF_CARDATA_ENABLED,
+    CONF_CARDATA_EVCONDUIT_ENABLED,
+    CONF_CARDATA_EVCONDUIT_KEY,
+    CONF_CARDATA_EVCONDUIT_URL,
     CONF_CARDATA_GPS_DB,
     CONF_CARDATA_GPS_DEVICE,
     CONF_CARDATA_IMPORT_DIR,
@@ -42,6 +45,7 @@ from .const import (
     CONF_CARDATA_RETENTION_DAYS,
     DEFAULT_CARDATA_CURRENCY,
     DEFAULT_CARDATA_ENABLED,
+    DEFAULT_CARDATA_EVCONDUIT_URL,
     DEFAULT_CARDATA_IMPORT_DIR,
     DEFAULT_CARDATA_RETENTION_DAYS,
     CONF_CERT_DIR,
@@ -2315,10 +2319,23 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 entry.options.get(CONF_CARDATA_GPS_DB)
                 or _os.path.join(hass.config.config_dir, "gps", "gpslogger.db")
             )
+            from homeassistant.const import __version__ as _ha_version
+
             importer = CardataImporter(
                 store_path=store_path, vin=vin, directory=import_dir, tz=tz,
                 gps_db=gps_db,
                 gps_device=str(entry.options.get(CONF_CARDATA_GPS_DEVICE) or "") or None,
+                evconduit_enabled=bool(
+                    entry.options.get(CONF_CARDATA_EVCONDUIT_ENABLED, False)
+                ),
+                evconduit_url=str(
+                    entry.options.get(CONF_CARDATA_EVCONDUIT_URL)
+                    or DEFAULT_CARDATA_EVCONDUIT_URL
+                ),
+                evconduit_key=str(
+                    entry.options.get(CONF_CARDATA_EVCONDUIT_KEY) or ""
+                ) or None,
+                user_agent=f"HomeAssistant/{_ha_version}",
             )
             await hass.async_add_executor_job(importer.start)
             _LOGGER.info("XPENG Data importer watching %s", importer.directory)

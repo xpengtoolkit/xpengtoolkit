@@ -174,7 +174,10 @@
           "charge_port_controls": "Bediening van de gemotoriseerde laadpoort",
           "tyre_pressure_unit": "Eenheid voor bandenspanning",
           "enable_vehicle_card": "XPENG Vehicle-dashboardkaart installeren en beheren",
-          "cardata_enabled": "Lokale registratie (XPENG Data-paneel)"
+          "cardata_enabled": "Lokale registratie (XPENG Data-paneel)",
+          "cardata_evconduit_enabled": "Exportbestanden van EVConduit ophalen (optioneel)",
+          "cardata_evconduit_url": "EVConduit API-basis-URL",
+          "cardata_evconduit_key": "EVConduit API-sleutel (voor automatisch ophalen)"
         },
         "data_description": {
           "command_mode": "Read only, Safe, Safe Plus en Full access zijn presets; Custom opent een tweede scherm waarin je elke capaciteitsgroep op Full, Read only of Disabled kunt zetten. Een installatie die nooit is geconfigureerd blijft op Full access, dus dit wijzigen kan een automatisering niet plotseling een mogelijkheid ontnemen.",

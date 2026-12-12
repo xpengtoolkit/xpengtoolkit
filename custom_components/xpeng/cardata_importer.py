@@ -32,10 +32,16 @@ import shutil
 import threading
 import time
 import zipfile
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time as dt_time, timedelta, timezone
 from typing import Any
 
-from . import cardata_analytics, cardata_derive, cardata_gps, cardata_store
+from . import (
+    cardata_analytics,
+    cardata_derive,
+    cardata_evconduit,
+    cardata_gps,
+    cardata_store,
+)
 from .cardata_export import parse_archive, parse_export, parse_trips
 from .cardata_export.isotime import parse_iso
 
@@ -43,6 +49,14 @@ _LOGGER = logging.getLogger(__name__)
 
 #: Seconds between folder scans. A monthly ZIP does not need a busy watcher.
 SCAN_INTERVAL_SECONDS = 900
+
+#: How often to ask EVConduit's data API for new export files. Exports are T-1,
+#: so a few hours is responsive without spending the per-key rate limit.
+EVCONDUIT_INTERVAL_SECONDS = 6 * 3600
+
+#: Meta keys in the store.
+_WATERMARK_KEY = "evconduit_watermark"
+_SEEN_KEY = "evconduit_seen"
 
 #: Two export sessions that start within this of each other are the same event
 #: seen in two overlapping rolling-window exports.
@@ -385,6 +399,10 @@ class CardataImporter:
         tz: timezone,
         gps_db: str | None = None,
         gps_device: str | None = None,
+        evconduit_enabled: bool = False,
+        evconduit_url: str = cardata_evconduit.DEFAULT_BASE_URL,
+        evconduit_key: str | None = None,
+        user_agent: str | None = None,
     ) -> None:
         self.store_path = store_path
         self.vin = vin
@@ -393,6 +411,11 @@ class CardataImporter:
         self.gps_db = gps_db
         self.gps_device = gps_device
         self._gps_last: dict[str, Any] | None = None
+        self.evconduit_enabled = bool(evconduit_enabled)
+        self.evconduit_url = evconduit_url
+        self.evconduit_key = (evconduit_key or "").strip() or None
+        self.user_agent = user_agent or cardata_evconduit.DEFAULT_USER_AGENT
+        self._evconduit_last: dict[str, Any] | None = None
         self._queue: queue.Queue[str | None] = queue.Queue()
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
@@ -454,6 +477,128 @@ class CardataImporter:
             )
         return result
 
+    def pull_evconduit(self) -> dict[str, Any] | None:
+        """Ask EVConduit for new export files and import any that are new.
+
+        The API key is only used for the listing; each file is fetched through
+        its short-lived signed URL, which needs no credential. Files whose
+        rolling window is already covered are never downloaded.
+        """
+        if not self.evconduit_enabled or not self.evconduit_key:
+            return None
+        result: dict[str, Any] = {
+            "checked": 0, "downloaded": 0, "skipped": 0, "error": None,
+        }
+        base = cardata_evconduit.normalize_base(self.evconduit_url)
+        try:
+            with cardata_store.opened(self.store_path) as conn:
+                watermark = cardata_store.get_meta(conn, _WATERMARK_KEY)
+                raw_seen = cardata_store.get_meta(conn, _SEEN_KEY) or "[]"
+            if not watermark:
+                start = datetime.now(tz=timezone.utc) - timedelta(
+                    days=cardata_evconduit.INITIAL_LOOKBACK_DAYS
+                )
+                watermark = start.strftime("%Y-%m-%dT%H:%M:%SZ")
+            try:
+                seen = set(json.loads(raw_seen))
+            except (TypeError, ValueError):
+                seen = set()
+        except Exception as err:  # noqa: BLE001 - store trouble is reported
+            result["error"] = f"{type(err).__name__}: {err}"
+            self._evconduit_last = {**result, "at": int(time.time())}
+            return result
+
+        cursor: str | None = None
+        seen_items: list[cardata_evconduit.ExportFile] = []
+        for _ in range(cardata_evconduit.MAX_PAGES):
+            try:
+                items, has_more, cursor = cardata_evconduit.fetch_page(
+                    base,
+                    self.evconduit_key,
+                    updated_since=watermark,
+                    cursor=cursor,
+                    user_agent=self.user_agent,
+                )
+            except cardata_evconduit.EvconduitError as err:
+                result["error"] = str(err)
+                break
+            seen_items.extend(items)
+            result["checked"] += len(items)
+
+            for item in cardata_evconduit.choose(items):
+                if item.id in seen:
+                    result["skipped"] += 1
+                    continue
+                end_epoch = cardata_evconduit.data_to_epoch(item)
+                if end_epoch is not None:
+                    when = datetime.fromtimestamp(end_epoch, tz=self.tz).date()
+                    try:
+                        with cardata_store.opened(self.store_path) as conn:
+                            # A mostly-covered window still has to be imported
+                            # when its own last day is missing: a new daily
+                            # export exists to add exactly that day.
+                            covered = self._window_covered(
+                                conn, when
+                            ) and self._archive_day_present(conn, when)
+                    except Exception:  # noqa: BLE001 - fall through and import
+                        covered = False
+                    if covered:
+                        seen.add(item.id)
+                        result["skipped"] += 1
+                        continue
+
+                target = os.path.join(
+                    self.directory, f".evconduit-{item.id}.part"
+                )
+                final = os.path.join(self.directory, f"evconduit-{item.id}.zip")
+                try:
+                    cardata_evconduit.download(
+                        item.download_url or "",
+                        target,
+                        user_agent=self.user_agent,
+                    )
+                    os.replace(target, final)
+                except cardata_evconduit.EvconduitError as err:
+                    result["error"] = str(err)
+                    try:
+                        os.unlink(target)
+                    except OSError:
+                        pass
+                    continue
+                except OSError as err:
+                    result["error"] = f"{type(err).__name__}: {err}"
+                    continue
+
+                # The normal import path moves the file and attaches GPS.
+                self._process(final)
+                seen.add(item.id)
+                result["downloaded"] += 1
+
+            if not has_more or not cursor:
+                break
+
+        new_watermark = cardata_evconduit.watermark_after(seen_items)
+        try:
+            with cardata_store.opened(self.store_path) as conn:
+                if new_watermark:
+                    cardata_store.set_meta(conn, _WATERMARK_KEY, new_watermark)
+                cardata_store.set_meta(
+                    conn, _SEEN_KEY, json.dumps(sorted(seen)[-500:])
+                )
+        except Exception as err:  # noqa: BLE001
+            result["error"] = result["error"] or f"{type(err).__name__}: {err}"
+
+        result["at"] = int(time.time())
+        self._evconduit_last = result
+        if result["downloaded"]:
+            _LOGGER.info(
+                "XPENG cardata: pulled %s export(s) from EVConduit",
+                result["downloaded"],
+            )
+        if result["error"]:
+            _LOGGER.warning("XPENG cardata EVConduit pull: %s", result["error"])
+        return result
+
     def request_scan(self) -> None:
         # Wake the thread as well as flag the scan: the loop otherwise sleeps
         # for up to five seconds on an idle queue, and "Scan now" should not.
@@ -495,6 +640,12 @@ class CardataImporter:
                 "tracks": gps_tracks,
                 "last": self._gps_last,
             },
+            "evconduit": {
+                "enabled": self.evconduit_enabled,
+                "configured": bool(self.evconduit_key),
+                "url": cardata_evconduit.normalize_base(self.evconduit_url),
+                "last": self._evconduit_last,
+            },
             "last_error": self._last_error,
             "directory": self.directory,
             "history": history,
@@ -525,9 +676,18 @@ class CardataImporter:
         # Existing backfilled trips may predate this deploy (or the GPS file may
         # have arrived later); attach once before watching for new files.
         self.attach_gps()
+        next_evconduit = 0.0
         next_scan = 0.0
         while not self._stop.is_set():
             now = time.time()
+            if (
+                self.evconduit_enabled
+                and self.evconduit_key
+                and now >= next_evconduit
+            ):
+                self.pull_evconduit()
+                next_evconduit = time.time() + EVCONDUIT_INTERVAL_SECONDS
+                now = time.time()
             if self._scan_requested or now >= next_scan:
                 self._scan_requested = False
                 next_scan = now + SCAN_INTERVAL_SECONDS
@@ -575,6 +735,16 @@ class CardataImporter:
             _LOGGER.debug("XPENG cardata coverage check failed", exc_info=True)
             if pending:
                 self._queue.put(pending[0])
+
+    def _archive_day_present(self, conn, when: date) -> bool:
+        start = int(
+            datetime.combine(when, dt_time.min, tzinfo=self.tz).timestamp()
+        )
+        return (
+            cardata_store.archive_day_count(
+                conn, self.vin, start, start + 86400
+            ) > 0
+        )
 
     def _window_covered(self, conn, when: date) -> bool:
         end = int(

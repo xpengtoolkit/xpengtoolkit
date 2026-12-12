@@ -174,7 +174,10 @@
           "charge_port_controls": "Reglage för motordriven laddport",
           "tyre_pressure_unit": "Enhet för däcktryck",
           "enable_vehicle_card": "Installera och hantera dashboardkortet XPENG Vehicle",
-          "cardata_enabled": "Lokal registrering (XPENG Data-panel)"
+          "cardata_enabled": "Lokal registrering (XPENG Data-panel)",
+          "cardata_evconduit_enabled": "Hämta exportfiler från EVConduit (valfritt)",
+          "cardata_evconduit_url": "EVConduit API-bas-URL",
+          "cardata_evconduit_key": "EVConduit API-nyckel (för automatisk hämtning)"
         },
         "data_description": {
           "command_mode": "Read only, Safe, Safe Plus och Full access är förval; Custom öppnar en andra skärm där du ställer in varje kapabilitetsgrupp till Full, Read only eller Disabled. En installation som aldrig har konfigurerats ligger kvar på Full access, så en ändring här kan inte oväntat ta bort en funktion från en automatisering.",

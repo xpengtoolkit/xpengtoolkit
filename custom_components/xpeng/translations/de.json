@@ -174,7 +174,10 @@
           "charge_port_controls": "Steuerung des motorisierten Ladeanschlusses",
           "tyre_pressure_unit": "Einheit für den Reifendruck",
           "enable_vehicle_card": "XPENG-Fahrzeug-Dashboardkarte installieren und verwalten",
-          "cardata_enabled": "Lokale Aufzeichnung (XPENG-Data-Panel)"
+          "cardata_enabled": "Lokale Aufzeichnung (XPENG-Data-Panel)",
+          "cardata_evconduit_enabled": "Exportdateien von EVConduit abrufen (optional)",
+          "cardata_evconduit_url": "EVConduit-API-Basis-URL",
+          "cardata_evconduit_key": "EVConduit-API-Schlüssel (für Auto-Abruf)"
         },
         "data_description": {
           "command_mode": "Read only, Safe, Safe Plus und Full access sind Voreinstellungen; Custom öffnet einen zweiten Bildschirm und lässt dich jede Fähigkeitsgruppe auf Full, Read only oder Disabled setzen. Eine Installation, die nie konfiguriert wurde, bleibt bei Full access, daher kann eine Änderung hier einer Automatisierung nicht überraschend eine Fähigkeit entziehen.",
