@@ -15,6 +15,7 @@
     ["charging", "Charging"],
     ["battery", "Battery"],
     ["reports", "Reports"],
+    ["import", "Backfill"],
   ];
 
   const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => (
@@ -296,7 +297,7 @@
     _path() {
       return {
         overview: "/overview", trips: "/trips", charging: "/charging",
-        battery: "/battery", reports: "/report",
+        battery: "/battery", reports: "/report", import: "/import",
       }[this._tab] || "/overview";
     }
 
@@ -305,6 +306,7 @@
       if (this._tab === "trips") return { days: Math.max(this._days, 90) };
       if (this._tab === "charging") return { days: Math.max(this._days, 90) };
       if (this._tab === "battery") return { days: 90 };
+      if (this._tab === "import") return {};
       return { days: 365 };
     }
 
@@ -439,6 +441,7 @@
       if (this._tab === "trips") return this._trips(data);
       if (this._tab === "charging") return this._charging(data);
       if (this._tab === "battery") return this._battery(data);
+      if (this._tab === "import") return this._import(data);
       return this._reports(data);
     }
 
@@ -555,10 +558,14 @@
             </div>
           </section>
           <section class="card">
-            <div class="card-head"><h2>Tyres</h2><span class="muted">kPa</span></div>
+            <div class="card-head"><h2>Tyres</h2><span class="muted">${data.archive_tyres ? "from the last export" : "kPa"}</span></div>
             <div class="tyres">
-              ${["Front left", "Front right", "Rear left", "Rear right"].map((label, index) => `
-                <div class="tyre"><span>${esc(label)}</span><strong>${num((live.tyres_kpa || [])[index])}</strong></div>`).join("")}
+              ${["Front left", "Front right", "Rear left", "Rear right"].map((label, index) => {
+                const values = (live.tyres_kpa || []).some((value) => value !== null)
+                  ? live.tyres_kpa
+                  : (data.archive_tyres?.tyres_kpa || []);
+                return `<div class="tyre"><span>${esc(label)}</span><strong>${num(values[index])}</strong></div>`;
+              }).join("")}
             </div>
             <p class="muted small-note">${esc(data.note || "")}</p>
           </section>
@@ -586,9 +593,139 @@
               <div><span>AC sessions</span><strong>${num(data.charges?.ac)}</strong></div>
               <div><span>DC sessions</span><strong>${num(data.charges?.dc)}</strong></div>
               <div><span>Usable pack</span><strong>${data.usable_kwh ? `${num(data.usable_kwh, 1)} kWh` : "not set"}</strong></div>
+              <div><span>Measured capacity</span><strong>${data.capacity_estimate ? `${num(data.capacity_estimate, 1)} kWh` : "–"}</strong></div>
+              <div><span>Pack voltage</span><strong>${data.pack_voltage ? `${num(data.pack_voltage.min)}–${num(data.pack_voltage.max)} V` : "–"}</strong></div>
             </div>
           </section>
         </div>`;
+    }
+
+    _import(data) {
+      if (!data || data.enabled === false) {
+        return `<div class="card empty-state"><h2>Backfill is unavailable</h2>
+          <p>Turn local recording on first; the importer shares its database.</p></div>`;
+      }
+      const history = data.history || [];
+      const busy = data.status === "parsing";
+      return `
+        <section class="card import-note">
+          <h2>Get the export from XPENG</h2>
+          <p>Request it at <code>xpeng.com/data-act</code> signed in as the
+          <strong>vehicle owner's account</strong> — not the shared account this
+          integration uses. XPENG emails a download link; save the ZIP and put it
+          below. No XPENG login is needed here.</p>
+        </section>
+
+        <div class="grid-2">
+          <section class="card">
+            <div class="card-head"><h2>Upload a ZIP</h2><span class="muted">max 250 MB</span></div>
+            <input type="file" accept=".zip,application/zip" class="file">
+            <button class="chip on upload" data-upload>Upload and import</button>
+            <p class="muted small-note">The file is kept in the watched folder under
+            <code>imported/</code> after parsing.</p>
+          </section>
+
+          <section class="card">
+            <div class="card-head"><h2>Watched folder</h2><span class="muted">${busy ? "parsing…" : `${num(data.pending)} waiting`}</span></div>
+            <code class="path">${esc(data.directory || "")}</code>
+            <button class="chip" data-scan>Scan now</button>
+            <button class="link" data-edit-folder>Change folder</button>
+            <p class="muted small-note">Sync your Google Drive archive into this folder
+            (for example <code>rclone copy "gdrive:XPENG Data" ${esc(data.directory || "/share/xpeng-data")} --include "*.zip"</code>)
+            and the next scan imports it.</p>
+          </section>
+        </div>
+
+        <section class="card">
+          <div class="card-head"><h2>Imported</h2><span class="muted">${num(data.imported_trips)} trips · ${num(data.imported_charges)} charges · ${num(data.archive_samples)} archive rows</span></div>
+          ${data.last_error ? `<div class="error">${esc(data.last_error)}</div>` : ""}
+          ${history.length ? `<table class="months imports">
+            <thead><tr><th>File</th><th>When</th><th>Trips</th><th>Charges</th><th>Archive</th><th>Skipped</th><th>Seconds</th></tr></thead>
+            <tbody>${history.map((row) => `<tr>
+              <td class="file-cell">${esc(row.filename)}${row.error ? ` <span class="badge dc">failed</span>` : ""}</td>
+              <td>${esc(stamp(row.imported_at))}</td>
+              <td>${num(row.trips)}</td>
+              <td>${num(row.charges)}</td>
+              <td>${num(row.archive)}</td>
+              <td>${num(row.skipped)}</td>
+              <td>${num(row.seconds, 1)}</td>
+            </tr>`).join("")}</tbody>
+          </table>` : `<div class="empty">No ZIP imported yet. Backfilled rows appear in Trips and Charging alongside live ones.</div>`}
+        </section>
+
+        <section class="card">
+          <h2>What backfill does not do</h2>
+          <p class="muted small-note">Only the period before local recording began is imported:
+          rows that overlap live data are skipped, so a drive the car reported keeps its GPS
+          track. The export has no coordinates of its own, so a backfilled trip has no map.
+          Re-importing an overlapping window is idempotent.</p>
+        </section>`;
+    }
+
+    async _promptFolder() {
+      const current = this._data()?.directory || "/share/xpeng-data";
+      const answer = window.prompt("Folder to watch for export ZIPs", current);
+      if (answer === null) return;
+      const folder = answer.trim();
+      if (!folder.startsWith("/")) { window.alert("Enter an absolute path."); return; }
+      try {
+        await this._hass.callApi("POST", `${ENDPOINT}/settings`, { import_dir: folder });
+        this._cache = {};
+        await this._loadMeta();
+        await this._load(true);
+      } catch (err) {
+        window.alert(`Could not change the folder: ${err?.message || err}`);
+      }
+    }
+
+    async _uploadZip() {
+      const input = this.shadowRoot.querySelector("input.file");
+      const file = input?.files?.[0];
+      if (!file) { window.alert("Choose a ZIP first."); return; }
+      const form = new FormData();
+      form.append("file", file);
+      try {
+        const path = `/api/${ENDPOINT}/import`;
+        let response;
+        if (typeof this._hass.fetchWithAuth === "function") {
+          response = await this._hass.fetchWithAuth(path, { method: "POST", body: form });
+        } else {
+          const token = this._hass.auth?.data?.access_token;
+          response = await fetch(path, {
+            method: "POST",
+            headers: token ? { Authorization: `Bearer ${token}` } : {},
+            body: form,
+          });
+        }
+        if (!response.ok) {
+          const detail = await response.json().catch(() => ({}));
+          throw new Error(detail.message || detail.error || `HTTP ${response.status}`);
+        }
+        this._cache[`import:${this._days}`] = null;
+        await this._pollImport();
+      } catch (err) {
+        window.alert(`Upload failed: ${err?.message || err}`);
+      }
+    }
+
+    async _scanNow() {
+      try {
+        await this._hass.callApi("POST", `${ENDPOINT}/import/scan`, {});
+        await this._pollImport();
+      } catch (err) {
+        window.alert(`Scan failed: ${err?.message || err}`);
+      }
+    }
+
+    async _pollImport() {
+      this._tab = "import";
+      this._cache[`import:${this._days}`] = null;
+      for (let attempt = 0; attempt < 20; attempt += 1) {
+        await this._load(true);
+        const data = this._cache[`import:${this._days}`];
+        if (data && data.status !== "parsing" && !data.pending) return;
+        await new Promise((resolve) => setTimeout(resolve, 3000));
+      }
     }
 
     _reports(data) {
@@ -651,6 +788,11 @@
             <div><span>Max speed</span><strong>${trip.max_speed_kmh === null ? "–" : `${num(trip.max_speed_kmh)} km/h`}</strong></div>
             <div><span>Average speed</span><strong>${trip.avg_speed_kmh === null ? "–" : `${num(trip.avg_speed_kmh)} km/h`}</strong></div>
             <div><span>Energy</span><strong>${trip.energy_kwh === null ? "–" : `${num(trip.energy_kwh, 2)} kWh`}</strong></div>
+            <div><span>Pack temperature</span><strong>${trip.pack_temp_min === null ? "–" : `${num(trip.pack_temp_min, 1)}–${num(trip.pack_temp_max, 1)} °C`}</strong></div>
+            <div><span>Max acceleration</span><strong>${trip.max_long_accel === null ? "–" : `${num(trip.max_long_accel, 2)} m/s²`}</strong></div>
+            <div><span>Max braking</span><strong>${trip.min_long_accel === null ? "–" : `${num(Math.abs(trip.min_long_accel), 2)} m/s²`}</strong></div>
+            <div><span>Max lateral</span><strong>${trip.max_lateral_accel === null ? "–" : `${num(trip.max_lateral_accel, 2)} m/s²`}</strong></div>
+            <div><span>Steering</span><strong>${trip.max_steer_angle === null ? "–" : `${num(trip.max_steer_angle)}°`}</strong></div>
           </div>
           <p class="muted small-note">Energy is estimated from the state-of-charge change, not measured at the motor.</p>
         </section>`;
@@ -673,6 +815,11 @@
             <div><span>Battery</span><strong>${charge.soc_start === null ? "–" : `${num(charge.soc_start)}% → ${num(charge.soc_end)}%`}</strong></div>
             <div><span>Range</span><strong>${charge.range_start_km === null ? "–" : `${num(charge.range_start_km)} → ${num(charge.range_end_km)} km`}</strong></div>
             <div><span>Average power</span><strong>${charge.avg_power_kw === null ? "–" : `${num(charge.avg_power_kw, 1)} kW`}</strong></div>
+            <div><span>Charger drew</span><strong>${charge.energy_input_kwh === null ? "–" : `${num(charge.energy_input_kwh, 2)} kWh`}</strong></div>
+            <div><span>Pack voltage</span><strong>${charge.pack_volt_min === null ? "–" : `${num(charge.pack_volt_min)}–${num(charge.pack_volt_max)} V`}</strong></div>
+            <div><span>Pack temperature</span><strong>${charge.pack_temp_min === null ? "–" : `${num(charge.pack_temp_min, 1)}–${num(charge.pack_temp_max, 1)} °C`}</strong></div>
+            <div><span>Measured capacity</span><strong>${charge.implied_pack_kwh === null ? "–" : `${num(charge.implied_pack_kwh, 1)} kWh`}</strong></div>
+            <div><span>Coverage</span><strong>${charge.coverage === null ? "–" : `${num(charge.coverage * 100, 0)}%`}</strong></div>
             <div><span>Started</span><strong>${esc(stamp(charge.started_at))}</strong></div>
             <div><span>Ended</span><strong>${esc(stamp(charge.ended_at))}</strong></div>
           </div>
@@ -699,6 +846,12 @@
       });
       const setRate = this.shadowRoot.querySelector("[data-set-rate]");
       if (setRate) setRate.addEventListener("click", () => this._promptRate());
+      const upload = this.shadowRoot.querySelector("[data-upload]");
+      if (upload) upload.addEventListener("click", () => this._uploadZip());
+      const scan = this.shadowRoot.querySelector("[data-scan]");
+      if (scan) scan.addEventListener("click", () => this._scanNow());
+      const folder = this.shadowRoot.querySelector("[data-edit-folder]");
+      if (folder) folder.addEventListener("click", () => this._promptFolder());
       const enable = this.shadowRoot.querySelector("[data-enable]");
       if (enable) enable.addEventListener("click", () => this._enableRecording());
     }
@@ -825,6 +978,11 @@
     .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: 5px; }
     .dot.start { background: #16a34a; } .dot.end { background: #dc2626; }
     footer { color: var(--xc-muted); font-size: 11px; text-align: center; margin-top: 8px; }
+    .import-note code, .path { background: var(--xc-primary-soft); color: var(--xc-primary);
+      padding: 2px 6px; border-radius: 6px; font-size: 12px; }
+    .path { display: block; margin: 8px 0 10px; padding: 8px 10px; word-break: break-all; }
+    .file { display: block; margin-bottom: 10px; font-size: 13px; color: var(--xc-fg); }
+    .imports .file-cell { text-align: left; max-width: 260px; overflow-wrap: anywhere; }
     @media (max-width: 860px) {
       .kpis, .kpis.small { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .grid-2 { grid-template-columns: 1fr; }

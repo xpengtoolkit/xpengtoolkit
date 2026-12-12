@@ -36,7 +36,7 @@ from contextlib import contextmanager
 from typing import Any, Iterable, Iterator, Sequence
 
 #: Bumped when a change needs new DDL. Existing files are migrated forward.
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 3
 
 #: Seconds a reader waits on a writer before giving up. A batch insert is small
 #: and frequent, so anything beyond this means a real problem worth raising.
@@ -99,7 +99,17 @@ CREATE TABLE IF NOT EXISTS trips (
     start_lon      REAL,
     end_lat        REAL,
     end_lon        REAL,
-    points         INTEGER NOT NULL DEFAULT 0
+    points         INTEGER NOT NULL DEFAULT 0,
+    regen_kwh      REAL,
+    pack_temp_min  REAL,
+    pack_temp_max  REAL,
+    pack_temp_mean REAL,
+    energy_coverage REAL,
+    max_long_accel REAL,
+    min_long_accel REAL,
+    max_lateral_accel REAL,
+    max_steer_angle REAL,
+    origin         TEXT NOT NULL DEFAULT 'live'
 );
 CREATE INDEX IF NOT EXISTS trips_vin_start ON trips(vin, started_at);
 
@@ -132,7 +142,18 @@ CREATE TABLE IF NOT EXISTS charges (
     currency       TEXT,
     start_lat      REAL,
     start_lon      REAL,
-    estimated      INTEGER NOT NULL DEFAULT 0
+    estimated      INTEGER NOT NULL DEFAULT 0,
+    energy_input_kwh REAL,
+    pack_volt_start REAL,
+    pack_volt_end   REAL,
+    pack_volt_min   REAL,
+    pack_volt_max   REAL,
+    pack_volt_mean  REAL,
+    pack_temp_min   REAL,
+    pack_temp_max   REAL,
+    coverage        REAL,
+    implied_pack_kwh REAL,
+    origin         TEXT NOT NULL DEFAULT 'live'
 );
 CREATE INDEX IF NOT EXISTS charges_vin_start ON charges(vin, started_at);
 
@@ -153,6 +174,27 @@ CREATE TABLE IF NOT EXISTS daily (
     trips       INTEGER NOT NULL DEFAULT 0,
     charges     INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (vin, day)
+);
+
+CREATE TABLE IF NOT EXISTS export_samples (
+    vin     TEXT NOT NULL,
+    ts      INTEGER NOT NULL,
+    dataset TEXT NOT NULL,
+    data    TEXT NOT NULL,
+    PRIMARY KEY (vin, ts, dataset)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS imports (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    filename    TEXT NOT NULL,
+    imported_at INTEGER NOT NULL,
+    trips       INTEGER NOT NULL DEFAULT 0,
+    charges     INTEGER NOT NULL DEFAULT 0,
+    skipped     INTEGER NOT NULL DEFAULT 0,
+    archive     INTEGER NOT NULL DEFAULT 0,
+    seconds     REAL NOT NULL DEFAULT 0,
+    error       TEXT,
+    digest      TEXT
 );
 """
 
@@ -180,11 +222,60 @@ def init_db(conn: sqlite3.Connection) -> None:
     """Create or migrate the schema. Safe to call on every open."""
     conn.executescript(SCHEMA)
     version = _get_meta(conn, "schema_version")
-    if version is None:
-        _set_meta(conn, "schema_version", str(SCHEMA_VERSION))
-    elif int(version) < SCHEMA_VERSION:
-        _set_meta(conn, "schema_version", str(SCHEMA_VERSION))
+    try:
+        current = int(version) if version is not None else SCHEMA_VERSION
+    except ValueError:
+        current = 0
+    if version is not None and current < SCHEMA_VERSION:
+        _upgrade(conn, current)
+    _set_meta(conn, "schema_version", str(SCHEMA_VERSION))
     conn.commit()
+
+
+def _upgrade(conn: sqlite3.Connection, from_version: int) -> None:
+    """Add the columns a database written by an older schema lacks.
+
+    ``CREATE TABLE IF NOT EXISTS`` never alters an existing table, so a store
+    created by 0.7.0 has no ``origin``/``regen_kwh``. ALTER is the only route,
+    and a duplicate-column error is the expected answer when a half-applied
+    upgrade is retried - hence the per-statement guard.
+    """
+    if from_version < 2:
+        for statement in (
+            "ALTER TABLE trips ADD COLUMN regen_kwh REAL",
+            "ALTER TABLE trips ADD COLUMN origin TEXT NOT NULL DEFAULT 'live'",
+            "ALTER TABLE charges ADD COLUMN origin TEXT NOT NULL DEFAULT 'live'",
+        ):
+            try:
+                conn.execute(statement)
+            except sqlite3.OperationalError:
+                pass
+    if from_version < 3:
+        for statement in (
+            "ALTER TABLE trips ADD COLUMN pack_temp_min REAL",
+            "ALTER TABLE trips ADD COLUMN pack_temp_max REAL",
+            "ALTER TABLE trips ADD COLUMN pack_temp_mean REAL",
+            "ALTER TABLE trips ADD COLUMN energy_coverage REAL",
+            "ALTER TABLE trips ADD COLUMN max_long_accel REAL",
+            "ALTER TABLE trips ADD COLUMN min_long_accel REAL",
+            "ALTER TABLE trips ADD COLUMN max_lateral_accel REAL",
+            "ALTER TABLE trips ADD COLUMN max_steer_angle REAL",
+            "ALTER TABLE charges ADD COLUMN energy_input_kwh REAL",
+            "ALTER TABLE charges ADD COLUMN pack_volt_start REAL",
+            "ALTER TABLE charges ADD COLUMN pack_volt_end REAL",
+            "ALTER TABLE charges ADD COLUMN pack_volt_min REAL",
+            "ALTER TABLE charges ADD COLUMN pack_volt_max REAL",
+            "ALTER TABLE charges ADD COLUMN pack_volt_mean REAL",
+            "ALTER TABLE charges ADD COLUMN pack_temp_min REAL",
+            "ALTER TABLE charges ADD COLUMN pack_temp_max REAL",
+            "ALTER TABLE charges ADD COLUMN coverage REAL",
+            "ALTER TABLE charges ADD COLUMN implied_pack_kwh REAL",
+            "ALTER TABLE imports ADD COLUMN archive INTEGER NOT NULL DEFAULT 0",
+        ):
+            try:
+                conn.execute(statement)
+            except sqlite3.OperationalError:
+                pass
 
 
 @contextmanager
@@ -332,8 +423,11 @@ def replace_trips(
     """
     points = points or {}
     ids = [trip["id"] for trip in trips]
+    # Only rows this pipeline produced. A backfilled export trip in the same
+    # window is a different source and must survive a live rebuild.
     conn.execute(
-        "DELETE FROM trips WHERE vin = ? AND started_at >= ? AND started_at < ?",
+        "DELETE FROM trips WHERE vin = ? AND started_at >= ? AND started_at < ? "
+        "AND origin = 'live'",
         (vin, start, end),
     )
     if ids:
@@ -346,11 +440,11 @@ def replace_trips(
         INSERT INTO trips(id, vin, started_at, ended_at, distance_km, duration_s,
                           moving_s, energy_kwh, soc_start, soc_end, odometer_start,
                           odometer_end, max_speed_kmh, avg_speed_kmh, start_lat,
-                          start_lon, end_lat, end_lon, points)
+                          start_lon, end_lat, end_lon, points, regen_kwh, origin)
         VALUES(:id, :vin, :started_at, :ended_at, :distance_km, :duration_s,
                :moving_s, :energy_kwh, :soc_start, :soc_end, :odometer_start,
                :odometer_end, :max_speed_kmh, :avg_speed_kmh, :start_lat,
-               :start_lon, :end_lat, :end_lon, :points)
+               :start_lon, :end_lat, :end_lon, :points, NULL, 'live')
         """,
         trips,
     )
@@ -378,7 +472,8 @@ def replace_charges(
     points = points or {}
     ids = [charge["id"] for charge in charges]
     conn.execute(
-        "DELETE FROM charges WHERE vin = ? AND started_at >= ? AND started_at < ?",
+        "DELETE FROM charges WHERE vin = ? AND started_at >= ? AND started_at < ? "
+        "AND origin = 'live'",
         (vin, start, end),
     )
     if ids:
@@ -391,11 +486,11 @@ def replace_charges(
         INSERT INTO charges(id, vin, started_at, ended_at, energy_kwh, soc_start,
                             soc_end, range_start_km, range_end_km, peak_power_kw,
                             avg_power_kw, duration_s, is_dc, odometer_km, cost,
-                            currency, start_lat, start_lon, estimated)
+                            currency, start_lat, start_lon, estimated, origin)
         VALUES(:id, :vin, :started_at, :ended_at, :energy_kwh, :soc_start,
                :soc_end, :range_start_km, :range_end_km, :peak_power_kw,
                :avg_power_kw, :duration_s, :is_dc, :odometer_km, :cost,
-               :currency, :start_lat, :start_lon, :estimated)
+               :currency, :start_lat, :start_lon, :estimated, 'live')
         """,
         charges,
     )
@@ -409,6 +504,162 @@ def replace_charges(
             ],
         )
     return len(charges)
+
+
+def upsert_export_trips(conn: sqlite3.Connection, rows: Sequence[dict[str, Any]]) -> int:
+    """Insert backfilled trips, replacing the same export row on a re-import.
+
+    These are a different source from the live segmentation, so they carry
+    ``origin = 'export'`` and are never deleted by a live rebuild. The id is
+    derived from the trip's own start instant, which makes re-importing an
+    overlapping rolling window idempotent.
+    """
+    if not rows:
+        return 0
+    conn.executemany(
+        """
+        INSERT OR REPLACE INTO trips(id, vin, started_at, ended_at, distance_km,
+                          duration_s, moving_s, energy_kwh, soc_start, soc_end,
+                          odometer_start, odometer_end, max_speed_kmh, avg_speed_kmh,
+                          start_lat, start_lon, end_lat, end_lon, points,
+                          regen_kwh, pack_temp_min, pack_temp_max, pack_temp_mean,
+                          energy_coverage, max_long_accel, min_long_accel,
+                          max_lateral_accel, max_steer_angle, origin)
+        VALUES(:id, :vin, :started_at, :ended_at, :distance_km, :duration_s,
+               :moving_s, :energy_kwh, :soc_start, :soc_end, :odometer_start,
+               :odometer_end, :max_speed_kmh, :avg_speed_kmh, :start_lat,
+               :start_lon, :end_lat, :end_lon, :points, :regen_kwh,
+               :pack_temp_min, :pack_temp_max, :pack_temp_mean,
+               :energy_coverage, :max_long_accel, :min_long_accel,
+               :max_lateral_accel, :max_steer_angle, 'export')
+        """,
+        rows,
+    )
+    return len(rows)
+
+
+def upsert_export_charges(
+    conn: sqlite3.Connection,
+    rows: Sequence[dict[str, Any]],
+    points: dict[str, Sequence[dict[str, Any]]] | None = None,
+) -> int:
+    """Insert backfilled charges and their taper curves."""
+    points = points or {}
+    if rows:
+        conn.executemany(
+            """
+            INSERT OR REPLACE INTO charges(id, vin, started_at, ended_at,
+                              energy_kwh, soc_start, soc_end, range_start_km,
+                              range_end_km, peak_power_kw, avg_power_kw,
+                              duration_s, is_dc, odometer_km, cost, currency,
+                              start_lat, start_lon, estimated, energy_input_kwh,
+                              pack_volt_start, pack_volt_end, pack_volt_min,
+                              pack_volt_max, pack_volt_mean, pack_temp_min,
+                              pack_temp_max, coverage, implied_pack_kwh, origin)
+            VALUES(:id, :vin, :started_at, :ended_at, :energy_kwh, :soc_start,
+                   :soc_end, :range_start_km, :range_end_km, :peak_power_kw,
+                   :avg_power_kw, :duration_s, :is_dc, :odometer_km, :cost,
+                   :currency, :start_lat, :start_lon, :estimated,
+                   :energy_input_kwh, :pack_volt_start, :pack_volt_end,
+                   :pack_volt_min, :pack_volt_max, :pack_volt_mean,
+                   :pack_temp_min, :pack_temp_max, :coverage,
+                   :implied_pack_kwh, 'export')
+            """,
+            rows,
+        )
+    for charge_id, curve in points.items():
+        conn.execute("DELETE FROM charge_points WHERE charge_id = ?", (charge_id,))
+        conn.executemany(
+            "INSERT OR IGNORE INTO charge_points(charge_id, ts, power_kw, soc) "
+            "VALUES(?, ?, ?, ?)",
+            [
+                (charge_id, point.get("ts"), point.get("power_kw"), point.get("soc"))
+                for point in curve
+            ],
+        )
+    return len(rows)
+
+
+def record_import(
+    conn: sqlite3.Connection,
+    *,
+    filename: str,
+    imported_at: int,
+    trips: int,
+    charges: int,
+    skipped: int,
+    archive: int = 0,
+    seconds: float,
+    error: str | None = None,
+    digest: str | None = None,
+) -> None:
+    conn.execute(
+        "INSERT INTO imports(filename, imported_at, trips, charges, skipped, "
+        "archive, seconds, error, digest) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (filename, imported_at, trips, charges, skipped, archive,
+         round(seconds, 2), error, digest),
+    )
+
+
+def imports_recent(conn: sqlite3.Connection, limit: int = 20) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT * FROM imports ORDER BY imported_at DESC LIMIT ?", (int(limit),)
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def imported_trip_count(conn: sqlite3.Connection, vin: str) -> int:
+    row = conn.execute(
+        "SELECT COUNT(*) AS n FROM trips WHERE vin = ? AND origin = 'export'", (vin,)
+    ).fetchone()
+    return int(row["n"]) if row else 0
+
+
+def imported_charge_count(conn: sqlite3.Connection, vin: str) -> int:
+    row = conn.execute(
+        "SELECT COUNT(*) AS n FROM charges WHERE vin = ? AND origin = 'export'", (vin,)
+    ).fetchone()
+    return int(row["n"]) if row else 0
+
+
+def insert_export_samples(
+    conn: sqlite3.Connection, rows: Sequence[tuple[str, int, str, str]]
+) -> int:
+    """Insert `(vin, ts, dataset, json)` archive rows, ignoring duplicates."""
+    if not rows:
+        return 0
+    before = conn.total_changes
+    conn.executemany(
+        "INSERT OR IGNORE INTO export_samples(vin, ts, dataset, data) VALUES(?, ?, ?, ?)",
+        rows,
+    )
+    return conn.total_changes - before
+
+
+def export_sample_count(conn: sqlite3.Connection, vin: str) -> int:
+    row = conn.execute(
+        "SELECT COUNT(*) AS n FROM export_samples WHERE vin = ?", (vin,)
+    ).fetchone()
+    return int(row["n"]) if row else 0
+
+
+def delete_export_samples_before(conn: sqlite3.Connection, vin: str, cutoff: int) -> int:
+    before = conn.total_changes
+    conn.execute(
+        "DELETE FROM export_samples WHERE vin = ? AND ts < ?", (vin, cutoff)
+    )
+    return conn.total_changes - before
+
+
+def latest_export_sample(
+    conn: sqlite3.Connection, vin: str, dataset: str
+) -> dict[str, Any] | None:
+    row = conn.execute(
+        "SELECT ts, data FROM export_samples WHERE vin = ? AND dataset = ? "
+        "ORDER BY ts DESC LIMIT 1",
+        (vin, dataset),
+    ).fetchone()
+    return None if row is None else dict(row)
 
 
 def replace_daily(

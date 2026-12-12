@@ -35,10 +35,12 @@ from .const import (
     CONF_CAPTURE_TOPICS,
     CONF_CARDATA_CURRENCY,
     CONF_CARDATA_ENABLED,
+    CONF_CARDATA_IMPORT_DIR,
     CONF_CARDATA_RATE,
     CONF_CARDATA_RETENTION_DAYS,
     DEFAULT_CARDATA_CURRENCY,
     DEFAULT_CARDATA_ENABLED,
+    DEFAULT_CARDATA_IMPORT_DIR,
     DEFAULT_CARDATA_RETENTION_DAYS,
     CONF_CERT_DIR,
     CONF_CLIENT_ID,
@@ -2247,6 +2249,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             from zoneinfo import ZoneInfo
 
             from .cardata_api import async_register_views
+            from .cardata_importer import CardataImporter
             from .cardata_panel import async_register_panel
             from .cardata_recorder import CardataRecorder
 
@@ -2288,6 +2291,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             )
             await recorder.async_start()
             hass.data[DOMAIN][entry.entry_id]["cardata"] = recorder
+            import_dir = str(
+                entry.options.get(CONF_CARDATA_IMPORT_DIR)
+                or DEFAULT_CARDATA_IMPORT_DIR
+            )
+            importer = CardataImporter(
+                store_path=store_path, vin=vin, directory=import_dir, tz=tz
+            )
+            await hass.async_add_executor_job(importer.start)
+            _LOGGER.info("XPENG Data importer watching %s", importer.directory)
+            hass.data[DOMAIN][entry.entry_id]["cardata_import"] = importer
             async_register_views(hass)
             await async_register_panel(hass)
         except Exception:  # noqa: BLE001 - optional UI must not block the car
@@ -2982,6 +2995,14 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # cheap and this is the one that runs on the ordinary reload path.
         data = (hass.data.get(DOMAIN) or {}).pop(entry.entry_id, None)
         if data:
+            cardata_import = data.get("cardata_import")
+            if cardata_import is not None:
+                try:
+                    await hass.async_add_executor_job(cardata_import.stop)
+                except Exception:  # noqa: BLE001 - unload must not fail on this
+                    _LOGGER.warning(
+                        "Stopping the XPENG Data importer failed", exc_info=True
+                    )
             cardata = data.get("cardata")
             if cardata is not None:
                 try:

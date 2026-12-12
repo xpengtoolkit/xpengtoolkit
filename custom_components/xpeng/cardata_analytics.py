@@ -235,6 +235,16 @@ def trip_card(trip: Mapping[str, Any]) -> dict[str, Any]:
         "avg_speed_kmh": _round(_f(trip.get("avg_speed_kmh"))),
         "soc_start": _round(_f(trip.get("soc_start")), 0),
         "soc_end": _round(_f(trip.get("soc_end")), 0),
+        # Backfilled rows carry the export's measured extras; live rows leave
+        # these None rather than inventing them.
+        "pack_temp_min": _round(_f(trip.get("pack_temp_min")), 1),
+        "pack_temp_max": _round(_f(trip.get("pack_temp_max")), 1),
+        "pack_temp_mean": _round(_f(trip.get("pack_temp_mean")), 1),
+        "energy_coverage": _round(_f(trip.get("energy_coverage")), 2),
+        "max_long_accel": _round(_f(trip.get("max_long_accel")), 2),
+        "min_long_accel": _round(_f(trip.get("min_long_accel")), 2),
+        "max_lateral_accel": _round(_f(trip.get("max_lateral_accel")), 2),
+        "max_steer_angle": _round(_f(trip.get("max_steer_angle")), 0),
     }
 
 
@@ -259,6 +269,16 @@ def charge_card(
         "estimated": bool(charge.get("estimated")),
         "cost": price,
         "currency": currency if price is not None else None,
+        "energy_input_kwh": _round(_f(charge.get("energy_input_kwh")), 2),
+        "pack_volt_start": _round(_f(charge.get("pack_volt_start")), 0),
+        "pack_volt_end": _round(_f(charge.get("pack_volt_end")), 0),
+        "pack_volt_min": _round(_f(charge.get("pack_volt_min")), 0),
+        "pack_volt_max": _round(_f(charge.get("pack_volt_max")), 0),
+        "pack_volt_mean": _round(_f(charge.get("pack_volt_mean")), 0),
+        "pack_temp_min": _round(_f(charge.get("pack_temp_min")), 1),
+        "pack_temp_max": _round(_f(charge.get("pack_temp_max")), 1),
+        "coverage": _round(_f(charge.get("coverage")), 2),
+        "implied_pack_kwh": _round(_f(charge.get("implied_pack_kwh")), 1),
     }
 
 

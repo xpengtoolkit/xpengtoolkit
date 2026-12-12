@@ -10,6 +10,7 @@ already has.
 """
 from __future__ import annotations
 
+import json
 import logging
 from datetime import datetime, timezone
 from typing import Any
@@ -23,6 +24,7 @@ from . import cardata_store
 from .const import (
     CONF_CARDATA_CURRENCY,
     CONF_CARDATA_ENABLED,
+    CONF_CARDATA_IMPORT_DIR,
     CONF_CARDATA_RATE,
     CONF_CARDATA_RETENTION_DAYS,
     DOMAIN,
@@ -32,6 +34,14 @@ _LOGGER = logging.getLogger(__name__)
 
 DATA_KEY = "cardata"
 MAX_DAYS = 3650
+
+
+def importer_for(hass: HomeAssistant) -> Any | None:
+    """The first entry's ZIP importer, or None when recording is off."""
+    for data in (hass.data.get(DOMAIN) or {}).values():
+        if isinstance(data, dict) and data.get("cardata_import") is not None:
+            return data["cardata_import"]
+    return None
 
 
 def recorder_for(hass: HomeAssistant) -> Any | None:
@@ -262,6 +272,9 @@ class CardataBatteryView(_CardataView):
             daily = cardata_store.daily_between(conn, recorder.vin, first, last)
             charges = cardata_store.charges_between(conn, recorder.vin, start, end)
             last_sample = cardata_store.last_sample(conn, recorder.vin)
+            latest_status = cardata_store.latest_export_sample(
+                conn, recorder.vin, "status"
+            )
         payload = analytics.battery_health(
             daily=daily,
             charges=charges,
@@ -274,6 +287,37 @@ class CardataBatteryView(_CardataView):
             analytics.charge_card(charge, recorder.rate, recorder.currency)
             for charge in charges[:10]
         ]
+        capacities = [
+            charge["implied_pack_kwh"]
+            for charge in charges
+            if charge.get("implied_pack_kwh") is not None
+        ]
+        payload["capacity_estimate"] = round(max(capacities), 1) if capacities else None
+        voltages = [
+            (charge.get("pack_volt_min"), charge.get("pack_volt_max"))
+            for charge in charges
+            if charge.get("pack_volt_min") is not None
+        ]
+        payload["pack_voltage"] = (
+            {"min": min(v[0] for v in voltages), "max": max(v[1] for v in voltages)}
+            if voltages else None
+        )
+        tyres = None
+        if latest_status is not None:
+            try:
+                row = json.loads(latest_status["data"])
+            except (TypeError, ValueError):
+                row = {}
+            readings = [
+                row.get("ldcu_tpmsprfl"), row.get("ldcu_tpmsprfr"),
+                row.get("ldcu_tpmsprrl"), row.get("ldcu_tpmsprrr"),
+            ]
+            if all(value is not None for value in readings):
+                tyres = {
+                    "ts": latest_status["ts"],
+                    "tyres_kpa": readings,
+                }
+        payload["archive_tyres"] = tyres
         return payload
 
 
@@ -350,6 +394,108 @@ class CardataMetaView(_CardataView):
         return payload
 
 
+class CardataImportView(_CardataView):
+    """Status of the backfill watcher, and the ZIP upload endpoint.
+
+    An upload is written into the watched folder under a temporary name and
+    renamed only when complete, so a scan can never pick up half a file. The
+    parse itself happens on the importer's thread: a 23 MB export is tens of
+    seconds of CPU, which must not be held in an HTTP request.
+    """
+
+    url = "/api/xpeng/cardata/import"
+    name = "api:xpeng:cardata:import"
+
+    async def get(self, request: web.Request) -> web.Response:
+        importer = importer_for(self.hass)
+        if importer is None:
+            return web.json_response({"enabled": False})
+        stats = await self.hass.async_add_executor_job(lambda: importer.stats)
+        return web.json_response({"enabled": True, **stats})
+
+    async def post(self, request: web.Request) -> web.Response:
+        user = request.get("hass_user")
+        if user is not None and not getattr(user, "is_admin", False):
+            raise web.HTTPForbidden(reason="Administrator only")
+        importer = importer_for(self.hass)
+        if importer is None:
+            raise web.HTTPServiceUnavailable(reason="Local recording is not enabled")
+
+        import os
+        import time as _time
+
+        from .cardata_importer import MAX_UPLOAD_BYTES
+
+        directory = importer.directory
+        incoming = os.path.join(directory, ".uploads")
+        await self.hass.async_add_executor_job(os.makedirs, incoming, True, True)
+
+        saved: str | None = None
+        try:
+            reader = await request.multipart()
+            while True:
+                part = await reader.next()
+                if part is None:
+                    break
+                if part.name != "file":
+                    continue
+                filename = os.path.basename(part.filename or "export.zip")
+                if not filename.lower().endswith(".zip"):
+                    raise web.HTTPBadRequest(reason="Expected a .zip export")
+                target = os.path.join(directory, filename)
+                if os.path.exists(target):
+                    stamp = _time.strftime("%Y%m%d-%H%M%S")
+                    target = os.path.join(directory, f"{stamp}-{filename}")
+                temp = os.path.join(incoming, f"{os.getpid()}-{_time.time()}.part")
+                handle = await self.hass.async_add_executor_job(open, temp, "wb")
+                size = 0
+                try:
+                    while True:
+                        chunk = await part.read_chunk(256 * 1024)
+                        if not chunk:
+                            break
+                        size += len(chunk)
+                        if size > MAX_UPLOAD_BYTES:
+                            raise web.HTTPRequestEntityTooLarge(
+                                max_size=MAX_UPLOAD_BYTES, actual_size=size
+                            )
+                        await self.hass.async_add_executor_job(handle.write, chunk)
+                finally:
+                    await self.hass.async_add_executor_job(handle.close)
+                if size == 0:
+                    await self.hass.async_add_executor_job(os.unlink, temp)
+                    raise web.HTTPBadRequest(reason="Empty upload")
+                await self.hass.async_add_executor_job(os.replace, temp, target)
+                saved = target
+                break
+        except web.HTTPException:
+            raise
+        except Exception as err:  # noqa: BLE001
+            raise web.HTTPBadRequest(reason=f"Upload failed: {err}") from err
+
+        if saved is None:
+            raise web.HTTPBadRequest(reason="No file part in the upload")
+        importer.submit(saved)
+        return web.json_response({"queued": True, "file": saved}, status=202)
+
+
+class CardataImportScanView(_CardataView):
+    """Ask the watcher to look in its folder now, rather than on the next tick."""
+
+    url = "/api/xpeng/cardata/import/scan"
+    name = "api:xpeng:cardata:import:scan"
+
+    async def post(self, request: web.Request) -> web.Response:
+        user = request.get("hass_user")
+        if user is not None and not getattr(user, "is_admin", False):
+            raise web.HTTPForbidden(reason="Administrator only")
+        importer = importer_for(self.hass)
+        if importer is None:
+            raise web.HTTPServiceUnavailable(reason="Local recording is not enabled")
+        importer.request_scan()
+        return web.json_response({"ok": True})
+
+
 class CardataSettingsView(_CardataView):
     """Update the recorder's own options from the panel.
 
@@ -405,6 +551,11 @@ class CardataSettingsView(_CardataView):
             options[CONF_CARDATA_RETENTION_DAYS] = days
         if "enabled" in body:
             options[CONF_CARDATA_ENABLED] = bool(body.get("enabled"))
+        if "import_dir" in body:
+            folder = str(body.get("import_dir") or "").strip()
+            if not folder.startswith("/") or len(folder) > 300:
+                raise web.HTTPBadRequest(reason="import_dir must be an absolute path")
+            options[CONF_CARDATA_IMPORT_DIR] = folder
 
         self.hass.config_entries.async_update_entry(entry, options=options)
         await self.hass.config_entries.async_reload(entry.entry_id)
@@ -419,6 +570,8 @@ VIEWS: tuple[type[_CardataView], ...] = (
     CardataReportView,
     CardataMetaView,
     CardataSettingsView,
+    CardataImportView,
+    CardataImportScanView,
 )
 
 

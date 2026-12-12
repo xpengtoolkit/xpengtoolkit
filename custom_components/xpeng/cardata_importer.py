@@ -1,0 +1,495 @@
+"""Backfill trips and charges from an XPENG Data Act export.
+
+The panel records from the moment it is enabled; a Data Act ZIP is the only way
+to see the month before that. The owner requests it at `xpeng.com/data-act` (a
+web form, not the app API), downloads the ZIP, and this module turns it into the
+same rows the recorder writes.
+
+Two rules shape everything:
+
+* **Live data wins.** A ZIP that overlaps the locally recorded period is not
+  imported over it. Every export row whose end is after the oldest local sample
+  is skipped, so a backfill only fills the gap before recording began and can
+  never duplicate or overwrite a drive the car actually reported to us.
+* **The file is read twice, not held twice.** The parser streams one zip member
+  at a time; the 23 MB archive is opened for trips and again for charges rather
+  than loaded into memory beside the integration.
+
+The parsing itself is the vendored EVConduit pipeline in `cardata_export/`:
+every threshold there was measured against a real month and is not re-derived
+here. The export has no GPS, so backfilled trips carry no track; live trips
+keep theirs.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import queue
+import shutil
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from . import cardata_analytics, cardata_derive, cardata_store
+from .cardata_export import parse_archive, parse_export, parse_trips
+from .cardata_export.isotime import parse_iso
+
+_LOGGER = logging.getLogger(__name__)
+
+#: Seconds between folder scans. A monthly ZIP does not need a busy watcher.
+SCAN_INTERVAL_SECONDS = 900
+
+#: Two export sessions that start within this of each other are the same event
+#: seen in two overlapping rolling-window exports.
+DUPLICATE_WINDOW_SECONDS = 120
+
+#: A charge below this is a plug-in blip, not a session. The same floor the live
+#: pipeline uses; on the measured November ZIP it drops 11 of 54 "sessions".
+MIN_IMPORT_CHARGE_KWH = 0.3
+
+#: A hard cap on an uploaded file. The measured archive is ~23 MB; this leaves
+#: room for several months without letting a stray upload fill the disk.
+MAX_UPLOAD_BYTES = 250 * 1024 * 1024
+
+STATUS_IDLE = "idle"
+STATUS_PARSING = "parsing"
+
+
+# ── mapping ─────────────────────────────────────────────────
+
+
+def _epoch(value: str | None) -> int | None:
+    stamp = parse_iso(value)
+    return int(stamp.timestamp()) if stamp is not None else None
+
+
+def trip_row(trip, vin: str) -> dict[str, Any] | None:
+    """One exported trip in the shape the store writes."""
+    started = _epoch(trip.started_at)
+    ended = _epoch(trip.ended_at)
+    if started is None or ended is None or ended <= started:
+        return None
+    return {
+        "id": f"export:trip:{vin}:{started}",
+        "vin": vin,
+        "started_at": started,
+        "ended_at": ended,
+        "distance_km": round(float(trip.distance_km or 0.0), 3),
+        "duration_s": int(trip.duration_seconds or 0),
+        "moving_s": int(trip.moving_seconds or 0),
+        "energy_kwh": round(float(trip.energy_kwh or 0.0), 3),
+        "soc_start": trip.soc_start,
+        "soc_end": trip.soc_end,
+        "odometer_start": trip.odometer_start,
+        "odometer_end": trip.odometer_end,
+        "max_speed_kmh": trip.max_speed_kmh,
+        "avg_speed_kmh": trip.mean_moving_speed_kmh,
+        "start_lat": None,
+        "start_lon": None,
+        "end_lat": None,
+        "end_lon": None,
+        # The export has no track of its own; live trips are the ones with GPS.
+        "points": 0,
+        "regen_kwh": trip.regen_kwh,
+        "pack_temp_min": trip.pack_temp_min,
+        "pack_temp_max": trip.pack_temp_max,
+        "pack_temp_mean": trip.pack_temp_mean,
+        "energy_coverage": round(trip.energy_coverage, 4),
+        "max_long_accel": trip.max_long_accel,
+        "min_long_accel": trip.min_long_accel,
+        "max_lateral_accel": trip.max_lateral_accel,
+        "max_steer_angle": trip.max_steer_angle,
+    }
+
+
+def charge_row(charge, vin: str) -> dict[str, Any] | None:
+    """One exported charge in the shape the store writes.
+
+    ``energy_dc_kwh`` is the energy that reached the cells, which is what the
+    live recorder's state-of-charge estimate also describes. ``energy_input_kwh``
+    (what the charger drew) is deliberately not used here: mixing the two would
+    put a consistent ~8% step in the history at the join.
+    """
+    started = _epoch(charge.started_at)
+    ended = _epoch(charge.ended_at)
+    if started is None or ended is None or ended <= started:
+        return None
+    return {
+        "id": f"export:charge:{vin}:{started}",
+        "vin": vin,
+        "started_at": started,
+        "ended_at": ended,
+        "energy_kwh": round(float(charge.energy_dc_kwh or 0.0), 3),
+        "soc_start": charge.soc_start,
+        "soc_end": charge.soc_end,
+        "range_start_km": charge.range_start_km,
+        "range_end_km": charge.range_end_km,
+        "peak_power_kw": charge.peak_power_kw,
+        "avg_power_kw": charge.mean_power_kw,
+        "duration_s": int(charge.duration_seconds or 0),
+        "is_dc": 1 if charge.is_dc_fast else 0,
+        "odometer_km": None,
+        "cost": None,
+        "currency": None,
+        "start_lat": None,
+        "start_lon": None,
+        # The export measures the charge; only a live charge without power is
+        # an estimate.
+        "estimated": 0,
+        "energy_input_kwh": round(float(charge.energy_input_kwh or 0.0), 3),
+        "pack_volt_start": charge.pack_volt_start,
+        "pack_volt_end": charge.pack_volt_end,
+        "pack_volt_min": charge.pack_volt_min,
+        "pack_volt_max": charge.pack_volt_max,
+        "pack_volt_mean": charge.pack_volt_mean,
+        "pack_temp_min": charge.pack_temp_min,
+        "pack_temp_max": charge.pack_temp_max,
+        "coverage": round(charge.coverage, 4),
+        "implied_pack_kwh": (
+            round(charge.implied_pack_kwh, 1)
+            if charge.implied_pack_kwh is not None else None
+        ),
+    }
+
+
+def charge_curve(charge, row: dict[str, Any]) -> list[dict[str, Any]]:
+    """The stored taper, from the export's columnar curve."""
+    curve = getattr(charge, "curve", None)
+    if not isinstance(curve, dict):
+        return []
+    seconds = curve.get("t") or []
+    power = curve.get("input_kw") or []
+    soc = curve.get("soc") or []
+    points: list[dict[str, Any]] = []
+    for index, offset in enumerate(seconds):
+        try:
+            ts = int(row["started_at"]) + int(offset)
+        except (TypeError, ValueError):
+            continue
+        points.append({
+            "ts": ts,
+            "power_kw": power[index] if index < len(power) else None,
+            "soc": soc[index] if index < len(soc) else None,
+        })
+    return points
+
+
+def _before_live(row: dict[str, Any], live_since: int | None) -> bool:
+    """Whether an export row predates local recording.
+
+    Equal end/live-since is allowed: a drive that ended exactly when the first
+    sample was taken has no overlap in practice.
+    """
+    if live_since is None:
+        return True
+    return int(row["ended_at"]) <= int(live_since)
+
+
+def _remove_near(
+    conn, table: str, vin: str, started_at: int, tolerance: int = DUPLICATE_WINDOW_SECONDS
+) -> None:
+    """Drop an export row that describes the same event within *tolerance*."""
+    conn.execute(
+        f"DELETE FROM {table} WHERE vin = ? AND origin = 'export' "
+        f"AND ABS(started_at - ?) <= ?",
+        (vin, int(started_at), int(tolerance)),
+    )
+
+
+def _rebuild_daily(
+    conn, vin: str, tz: timezone, first_epoch: int, last_epoch: int
+) -> None:
+    first_day = cardata_derive.local_day(first_epoch, tz)
+    last_day = cardata_derive.local_day(last_epoch, tz)
+    start, end = cardata_analytics.epoch_bounds(first_day, last_day, tz)
+    trips = cardata_store.trips_between(conn, vin, start, end)
+    charges = cardata_store.charges_between(conn, vin, start, end)
+    rows = cardata_derive.daily_rows(trips, charges, vin=vin, tz=tz)
+    cardata_store.replace_daily(conn, vin, first_day, last_day, rows)
+
+
+def import_zip(
+    path: str,
+    *,
+    store_path: str,
+    vin: str,
+    tz: timezone,
+    live_since: int | None = None,
+) -> dict[str, Any]:
+    """Import one ZIP. Blocking; the runner calls it on its own thread."""
+    started = time.time()
+    filename = os.path.basename(path)
+    digest = _digest(path)
+    result: dict[str, Any] = {
+        "filename": filename, "digest": digest, "trips": 0, "charges": 0,
+        "skipped": 0, "archive": 0, "seconds": 0.0, "error": None,
+    }
+    try:
+        trips = parse_trips(path)
+        charges = parse_export(path)
+    except Exception as err:  # noqa: BLE001 - a bad file is a recorded failure
+        result["error"] = f"{type(err).__name__}: {err}"
+        result["seconds"] = round(time.time() - started, 2)
+        with cardata_store.opened(store_path) as conn:
+            cardata_store.record_import(
+                conn, filename=filename, imported_at=int(time.time()),
+                trips=0, charges=0, skipped=0, archive=0,
+                seconds=result["seconds"], error=result["error"], digest=digest,
+            )
+        return result
+
+    with cardata_store.opened(store_path) as conn:
+        if live_since is None:
+            live_since = cardata_store.oldest_sample(conn, vin)
+        trip_rows: list[dict[str, Any]] = []
+        skipped = 0
+        for trip in trips:
+            row = trip_row(trip, vin)
+            if row is None:
+                skipped += 1
+            elif not _before_live(row, live_since):
+                skipped += 1
+            else:
+                _remove_near(conn, "trips", vin, row["started_at"])
+                trip_rows.append(row)
+
+        charge_rows: list[dict[str, Any]] = []
+        curves: dict[str, list[dict[str, Any]]] = {}
+        for charge in charges:
+            row = charge_row(charge, vin)
+            if row is None:
+                skipped += 1
+            elif not _before_live(row, live_since):
+                skipped += 1
+            elif float(row["energy_kwh"] or 0.0) < MIN_IMPORT_CHARGE_KWH:
+                skipped += 1
+            else:
+                _remove_near(conn, "charges", vin, row["started_at"])
+                charge_rows.append(row)
+                curves[row["id"]] = charge_curve(charge, row)
+
+        cardata_store.upsert_export_trips(conn, trip_rows)
+        cardata_store.upsert_export_charges(conn, charge_rows, curves)
+        # Release the write transaction before the archive pass: that pass
+        # streams a 500 MB CSV and must not hold the recorder's writer out.
+        conn.commit()
+
+        # Every remaining signal, one row per minute per dataset. Kept for the
+        # questions the session tables cannot answer; the JSON is the original
+        # CSV row, so no field is lost to a schema decision made today.
+        archive = 0
+        batch: list[tuple[str, int, str, str]] = []
+        for dataset, ts, row in parse_archive(path, cutoff=live_since):
+            batch.append((
+                vin, ts, dataset,
+                json.dumps(
+                    {key: value for key, value in row.items() if key != "vin"},
+                    ensure_ascii=False, separators=(",", ":"),
+                ),
+            ))
+            if len(batch) >= 2000:
+                archive += cardata_store.insert_export_samples(conn, batch)
+                conn.commit()
+                batch.clear()
+        if batch:
+            archive += cardata_store.insert_export_samples(conn, batch)
+        result["archive"] = archive
+        if trip_rows or charge_rows:
+            first = min(row["started_at"] for row in trip_rows + charge_rows)
+            last = max(row["ended_at"] for row in trip_rows + charge_rows)
+            _rebuild_daily(conn, vin, tz, first, last)
+        result.update(trips=len(trip_rows), charges=len(charge_rows), skipped=skipped)
+        result["seconds"] = round(time.time() - started, 2)
+        cardata_store.record_import(
+            conn, filename=filename, imported_at=int(time.time()),
+            trips=len(trip_rows), charges=len(charge_rows), skipped=skipped,
+            archive=result.get("archive", 0),
+            seconds=result["seconds"], error=None, digest=digest,
+        )
+    return result
+
+
+def _digest(path: str) -> str:
+    hasher = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
+# ── the folder watcher ──────────────────────────────────────
+
+
+class CardataImporter:
+    """Watch a folder for ZIPs and import them on a background thread.
+
+    The folder is the sync point for Google Drive: an `rclone copy` (or any
+    other sync) drops exports into it and the next scan imports whatever is
+    there, moving each file into `imported/` or `failed/`. Uploads arrive on the
+    same queue, so there is exactly one parser and one place that writes.
+    """
+
+    def __init__(
+        self,
+        *,
+        store_path: str,
+        vin: str,
+        directory: str,
+        tz: timezone,
+    ) -> None:
+        self.store_path = store_path
+        self.vin = vin
+        self.directory = directory
+        self.tz = tz
+        self._queue: queue.Queue[str | None] = queue.Queue()
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
+        self._status = STATUS_IDLE
+        self._current: str | None = None
+        self._last_error: str | None = None
+        self._imported = 0
+        self._scan_requested = True
+
+    # lifecycle
+
+    def start(self) -> None:
+        try:
+            os.makedirs(self.directory, exist_ok=True)
+        except OSError:
+            # A Container install has no /share. Keep the feature working by
+            # falling back beside the database, which is always writable.
+            self.directory = os.path.join(
+                os.path.dirname(self.store_path), "imports"
+            )
+            os.makedirs(self.directory, exist_ok=True)
+        os.makedirs(os.path.join(self.directory, "imported"), exist_ok=True)
+        os.makedirs(os.path.join(self.directory, "failed"), exist_ok=True)
+        self._thread = threading.Thread(
+            target=self._run, name=f"xpeng-cardata-import-{self.vin}", daemon=True
+        )
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._queue.put(None)
+        if self._thread is not None:
+            self._thread.join(timeout=10)
+            self._thread = None
+
+    def submit(self, path: str) -> None:
+        self._queue.put(path)
+
+    def request_scan(self) -> None:
+        # Wake the thread as well as flag the scan: the loop otherwise sleeps
+        # for up to five seconds on an idle queue, and "Scan now" should not.
+        self._scan_requested = True
+        self._queue.put("")
+
+    # reporting
+
+    @property
+    def stats(self) -> dict[str, Any]:
+        pending = 0
+        try:
+            with cardata_store.opened(self.store_path) as conn:
+                history = cardata_store.imports_recent(conn, 10)
+                imported_trips = cardata_store.imported_trip_count(conn, self.vin)
+                imported_charges = cardata_store.imported_charge_count(conn, self.vin)
+                archive_samples = cardata_store.export_sample_count(conn, self.vin)
+        except Exception:  # noqa: BLE001 - status must not raise
+            history, imported_trips, imported_charges, archive_samples = [], 0, 0, 0
+        try:
+            pending = len(self._pending_files())
+        except OSError:
+            pending = 0
+        return {
+            "running": bool(self._thread and self._thread.is_alive()),
+            "status": self._status,
+            "current": self._current,
+            "pending": pending,
+            "imported_trips": imported_trips,
+            "imported_charges": imported_charges,
+            "archive_samples": archive_samples,
+            "last_error": self._last_error,
+            "directory": self.directory,
+            "history": history,
+        }
+
+    # internals
+
+    def _pending_files(self) -> list[str]:
+        try:
+            names = sorted(os.listdir(self.directory))
+        except OSError:
+            return []
+        return [
+            os.path.join(self.directory, name)
+            for name in names
+            if name.lower().endswith(".zip")
+            and os.path.isfile(os.path.join(self.directory, name))
+        ]
+
+    def _run(self) -> None:
+        next_scan = 0.0
+        while not self._stop.is_set():
+            now = time.time()
+            if self._scan_requested or now >= next_scan:
+                self._scan_requested = False
+                next_scan = now + SCAN_INTERVAL_SECONDS
+                for path in self._pending_files():
+                    self._queue.put(path)
+            try:
+                item = self._queue.get(timeout=5)
+            except queue.Empty:
+                continue
+            if item is None or self._stop.is_set():
+                break
+            self._process(item)
+        # Drain anything already queued before leaving.
+        while not self._queue.empty():
+            item = self._queue.get_nowait()
+            if item is not None and not self._stop.is_set():
+                self._process(item)
+
+    def _process(self, path: str) -> None:
+        if not os.path.isfile(path):
+            return
+        self._status = STATUS_PARSING
+        self._current = os.path.basename(path)
+        try:
+            result = import_zip(
+                path, store_path=self.store_path, vin=self.vin, tz=self.tz
+            )
+            if result.get("error"):
+                self._last_error = result["error"]
+                self._move(path, "failed")
+            else:
+                self._imported += 1
+                self._last_error = None
+                self._move(path, "imported")
+            _LOGGER.info(
+                "XPENG cardata import %s: %s trips, %s charges, %s skipped",
+                result["filename"], result["trips"], result["charges"], result["skipped"],
+            )
+        except Exception as err:  # noqa: BLE001 - the watcher must never die
+            self._last_error = f"{type(err).__name__}: {err}"
+            _LOGGER.warning("XPENG cardata import failed for %s: %s", path, err)
+            self._move(path, "failed")
+        finally:
+            self._status = STATUS_IDLE
+            self._current = None
+
+    def _move(self, path: str, folder: str) -> None:
+        target_dir = os.path.join(self.directory, folder)
+        try:
+            os.makedirs(target_dir, exist_ok=True)
+            target = os.path.join(target_dir, os.path.basename(path))
+            if os.path.exists(target):
+                stamp = datetime.now(tz=self.tz).strftime("%Y%m%d-%H%M%S")
+                target = os.path.join(target_dir, f"{stamp}-{os.path.basename(path)}")
+            shutil.move(path, target)
+        except OSError as err:
+            _LOGGER.warning("Could not move imported file %s: %s", path, err)

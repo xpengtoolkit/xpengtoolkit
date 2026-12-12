@@ -173,10 +173,14 @@ CONF_CARDATA_RATE: Final = "cardata_rate"
 CONF_CARDATA_CURRENCY: Final = "cardata_currency"
 #: Days of raw samples to keep. Trips, charges and day rollups are never pruned.
 CONF_CARDATA_RETENTION_DAYS: Final = "cardata_retention_days"
+#: Folder scanned for Data Act export ZIPs. `/share` is the natural place for
+#: files synced from a desktop or Google Drive; the integration creates it.
+CONF_CARDATA_IMPORT_DIR: Final = "cardata_import_dir"
 
 DEFAULT_CARDATA_ENABLED: Final = False
 DEFAULT_CARDATA_CURRENCY: Final = "AUD"
 DEFAULT_CARDATA_RETENTION_DAYS: Final = 730
+DEFAULT_CARDATA_IMPORT_DIR: Final = "/share/xpeng-data"
 
 # Command permissions. The per-group option keys ARE the group names
 # ("access", "charging", ...) - see command_policy.ALL_GROUPS - so the shape

@@ -59,12 +59,73 @@ The panel states this in the UI where it matters:
 * **GPS tracks depend on the car reporting positions.** A trip with no fix says so
   rather than drawing a straight line.
 
+## Backfill from a Data Act export
+
+The recorder starts when you enable it; a Data Act ZIP is how the month before
+that gets into the same charts.
+
+**Which account requests it.** The form at <https://www.xpeng.com/data-act/> is
+a data-subject request, and XPENG delivers the archive to the **vehicle owner's
+account**. The account this integration is signed in with is a *shared* account
+(that is the whole point of the [dedicated-account setup](https://github.com/xpengtoolkit/xpengtoolkit#use-a-dedicated-account---do-not-use-your-primary-account)),
+so it is not the account to request from. Use the master/owner login in a
+browser, once per request. Nothing here logs in to XPENG: the importer only reads
+the ZIP you already have.
+
+**Two ways in.**
+
+1. **Upload** it on the Backfill tab of the panel (max 250 MB).
+2. **Drop it in the watched folder**, default `/share/xpeng-data/`. The folder is
+   scanned at startup and every 15 minutes, and a **Scan now** button forces it.
+
+For a Google Drive archive, sync that folder into the watched path with any tool
+you already run, for example:
+
+```bash
+rclone copy "gdrive:XPENG Data" /share/xpeng-data --include "*.zip"
+```
+
+The Google Drive Backup add-on keeps Home Assistant backups, not arbitrary
+files, so it is not the bridge to use here. The watched folder is deliberately
+just a path: rclone, a desktop sync client, Samba or `scp` all work.
+
+**What is imported.** The full archive plus the two session tables:
+
+* **Every remaining signal**, at one row per minute per dataset
+  (`driving_operation`, `driving_power_energy`, `driving_status`), kept as the
+  original CSV row in JSON. That is the doors, windows, tyre pressures, motor
+  rpm/torque/temperatures, accelerations and steering angle the session tables
+  do not use. A measured month is ~96,000 rows and ~44 MB including the session
+  tables; it is pruned with the same retention setting.
+* **Trips**, with distance, energy, regen, state of charge, odometer, speeds,
+  pack temperatures, energy coverage and driving dynamics (longitudinal and
+  lateral acceleration, steering angle).
+* **Charging sessions**, with cell energy, charger input energy, state of
+  charge, peak/mean power, pack voltage range, pack temperatures, curve,
+  coverage and the capacity it implies.
+
+The parse rules are the same measured rules
+the EVConduit pipeline uses (current is negative into the pack, charging is
+`ldcu_chrgpwr`, CAN sentinels are absence, gear 4 is Park). Each gets
+`origin = export` and a `export:` id derived from its start instant, so
+re-importing an overlapping rolling window replaces rather than duplicates.
+
+**Live data wins.** Only sessions that end before the oldest local sample are
+imported. A ZIP that covers a period the recorder already saw is skipped, so a
+backfilled drive can never overwrite one the car reported live — and the live
+one keeps its GPS track. The export has no coordinates, so backfilled trips have
+no map.
+
+Files are moved to `imported/` after a successful parse and to `failed/` when
+the archive cannot be read; every attempt is recorded in the panel with its
+counts and error.
+
 ## Storage and retention
 
 | Item | Where |
 |---|---|
 | Database | `/config/xpeng-cardata/<VIN>.db` (SQLite, WAL) |
-| Raw samples | pruned after 730 days (configurable 30–3650) |
+| Raw samples and export archive | pruned after 730 days (configurable 30–3650) |
 | Trips, charges, days | never pruned — a few hundred KB a year |
 
 The database is inside the Home Assistant config directory, so it is included in
@@ -87,8 +148,9 @@ is the `cardata_enabled` config-entry option.
 
 ## Limits, stated plainly
 
-1. **No backfill.** Recording starts when the feature is first enabled. Trips
-   before that are not recoverable through this panel.
+1. **Backfill is a one-off import, not a sync.** The export is T-1 and arrives
+   only when the owner requests it; the watched folder imports whatever is put
+   there. There is no automatic download from XPENG.
 2. **The app's history API is not used.** XPENG's `/flow/cv2/h5/adTripsReport/*`
    endpoints are gated behind an H5 web session; they are not part of this
    integration's auth. The local store is built from the same live channel the
@@ -97,6 +159,10 @@ is the `cardata_enabled` config-entry option.
    96 rows a day is enough to answer "how much did I drive", and a 1 Hz store
    would be a second car-sized database.
 4. **No cost is invented.** Without a rate, cost figures are absent, not zero.
+5. **The export is archived at one row per minute, not 1 Hz.** The raw month is
+   ~526 MB of CSV; keeping that in SQLite would dwarf Home Assistant's database.
+   The original ZIP is retained, so a question the archive cannot answer can go
+   back to the file.
 
 ## Troubleshooting
 

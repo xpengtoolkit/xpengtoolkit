@@ -268,10 +268,11 @@ class CardataRecorder:
         cutoff = int(now) - self.retention_days * 86400
         with cardata_store.opened(self.store_path) as conn:
             removed = cardata_store.delete_samples_before(conn, self.vin, cutoff)
-        if removed:
+            archived = cardata_store.delete_export_samples_before(conn, self.vin, cutoff)
+        if removed or archived:
             _LOGGER.info(
-                "XPENG cardata pruned %s samples older than %s days",
-                removed, self.retention_days,
+                "XPENG cardata pruned %s samples and %s archive rows older than %s days",
+                removed, archived, self.retention_days,
             )
 
     # ── reporting ──────────────────────────────────────────
