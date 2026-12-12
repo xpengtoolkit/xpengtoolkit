@@ -302,12 +302,13 @@
     }
 
     _query() {
-      if (this._tab === "overview") return { days: this._days };
-      if (this._tab === "trips") return { days: Math.max(this._days, 90) };
-      if (this._tab === "charging") return { days: Math.max(this._days, 90) };
-      if (this._tab === "battery") return { days: 90 };
+      const days = this._days === 0 ? 3650 : this._days;
+      if (this._tab === "overview") return { days };
+      if (this._tab === "trips") return { days: Math.max(days, 90) };
+      if (this._tab === "charging") return { days: Math.max(days, 90) };
+      if (this._tab === "battery") return { days: Math.max(days, 90) };
       if (this._tab === "import") return {};
-      return { days: 365 };
+      return { days: Math.max(days, 365) };
     }
 
     _data() {
@@ -325,6 +326,18 @@
       this._days = days;
       this._detail = null;
       this._load(true);
+    }
+
+    async _disableRecording() {
+      if (!window.confirm("Stop recording new trips and samples? Existing data is kept.")) return;
+      try {
+        await this._hass.callApi("POST", `${ENDPOINT}/settings`, { enabled: false });
+        this._cache = {};
+        await this._loadMeta();
+        await this._load(true);
+      } catch (err) {
+        window.alert(`Could not stop recording: ${err?.message || err}`);
+      }
     }
 
     async _enableRecording() {
@@ -411,7 +424,7 @@
             <p class="muted">${esc(tail)} · ${esc(state)}</p>
           </div>
           <div class="header-actions">
-            ${[7, 30, 90].map((days) => `<button class="chip ${days === this._days ? "on" : ""}" data-days="${days}">${days}d</button>`).join("")}
+            ${[7, 30, 90, 0].map((days) => `<button class="chip ${days === this._days ? "on" : ""}" data-days="${days}">${days === 0 ? "All" : `${days}d`}</button>`).join("")}
             <button class="icon" data-refresh title="Refresh">↻</button>
           </div>
         </header>`;
@@ -471,7 +484,7 @@
         </section>` : ""}
 
         <section class="card">
-          <div class="card-head"><h2>Distance</h2><span class="muted">last ${num(data.period?.days || 0)} days</span></div>
+          <div class="card-head"><h2>Distance</h2><span class="muted">${(data.period?.days || 0) >= 3650 ? "all recorded time" : `last ${num(data.period?.days || 0)} days`}</span></div>
           ${areaChart(series, { key: "distance_km", label: "km" })}
         </section>
         <section class="card">
@@ -608,6 +621,16 @@
       const history = data.history || [];
       const busy = data.status === "parsing";
       return `
+        <section class="card recording-row">
+          <div>
+            <h2>Local recording is on</h2>
+            <p class="muted small-note">Every trip, charge and sample below is being written to
+            <code>/config/xpeng-cardata/</code>. Turning it off keeps everything already
+            recorded and leaves the car entities alone.</p>
+          </div>
+          <button class="chip" data-disable>Turn off recording</button>
+        </section>
+
         <section class="card import-note">
           <h2>Get the export from XPENG</h2>
           <p>Request it at <code>xpeng.com/data-act</code> signed in as the
@@ -854,6 +877,8 @@
       if (folder) folder.addEventListener("click", () => this._promptFolder());
       const enable = this.shadowRoot.querySelector("[data-enable]");
       if (enable) enable.addEventListener("click", () => this._enableRecording());
+      const disable = this.shadowRoot.querySelector("[data-disable]");
+      if (disable) disable.addEventListener("click", () => this._disableRecording());
     }
   }
 
@@ -982,6 +1007,7 @@
       padding: 2px 6px; border-radius: 6px; font-size: 12px; }
     .path { display: block; margin: 8px 0 10px; padding: 8px 10px; word-break: break-all; }
     .file { display: block; margin-bottom: 10px; font-size: 13px; color: var(--xc-fg); }
+    .recording-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
     .imports .file-cell { text-align: left; max-width: 260px; overflow-wrap: anywhere; }
     @media (max-width: 860px) {
       .kpis, .kpis.small { grid-template-columns: repeat(2, minmax(0, 1fr)); }
