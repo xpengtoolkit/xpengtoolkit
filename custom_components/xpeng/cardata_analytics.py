@@ -363,3 +363,437 @@ def monthly_report(
         "currency": currency,
         "rate": rate,
     }
+
+
+# ── parked drain ────────────────────────────────────────────
+
+#: Conditions compared between park sessions, and the label the panel shows.
+#: A missing signal (older store, or a frame that did not report it) leaves a
+#: session out of that comparison rather than counting it as "off".
+PARKED_CONDITIONS: tuple[tuple[str, str], ...] = (
+    ("xguard", "X-Guard"),
+    ("trunk_power", "12 V socket (trunk power)"),
+    ("hvac", "A/C or heating"),
+    ("keep_warm", "Battery preheating"),
+)
+
+#: A comparison needs both sides to be more than one session and a good part of
+#: a day, or the "rate" is one parked evening and a rounding error.
+PARKED_MIN_CONDITION_HOURS = 12.0
+PARKED_MIN_CONDITION_EPISODES = 2
+
+#: A hot cabin is the one environmental condition the car itself reports. 40 °C
+#: is where overheat protection tends to start working, not a comfort threshold.
+PARKED_HOT_CABIN_C = 40.0
+
+#: A session joins a condition comparison only when that signal was reported for
+#: at least this share of it. A 15-minute reading at the end of a 19-hour park
+#: says what is on *now*, not what ran all night.
+PARKED_MIN_OBSERVED_SHARE = 0.5
+
+#: ...and only when it was clearly on or clearly off for that time. A park that
+#: was half X-Guard is not evidence for either side.
+PARKED_ON_SHARE = 0.8
+PARKED_OFF_SHARE = 0.2
+
+
+def _share(episode: Mapping[str, Any], key: str) -> float | None:
+    """The fraction of a park session a cause signal was on, or None."""
+    value = ((episode.get("flags") or {}).get(key) or {}).get("on_share")
+    return None if value is None else float(value)
+
+
+def _covered(episode: Mapping[str, Any], key: str) -> bool:
+    """Whether a signal was reported for enough of the session to speak for it."""
+    seconds = float(episode.get("seconds") or 0)
+    observed = float((((episode.get("flags") or {}).get(key) or {}).get("observed_s")) or 0)
+    return seconds > 0 and observed / seconds >= PARKED_MIN_OBSERVED_SHARE
+
+
+def _classify(episode: Mapping[str, Any], key: str) -> bool | None:
+    """True/False when a session was clearly on/off, None when it cannot say."""
+    if not _covered(episode, key):
+        return None
+    share = _share(episode, key)
+    if share is None:
+        return None
+    if share >= PARKED_ON_SHARE:
+        return True
+    if share <= PARKED_OFF_SHARE:
+        return False
+    return None
+
+
+def _parked_group(episodes: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Totals and a per-day rate for a group of park sessions."""
+    hours = sum(_f(episode.get("seconds")) or 0.0 for episode in episodes) / 3600.0
+    pct = sum(_f(episode.get("drain_pct")) or 0.0 for episode in episodes)
+    known_kwh = [
+        _f(episode.get("drain_kwh")) for episode in episodes
+        if _f(episode.get("drain_kwh")) is not None
+    ]
+    kwh = sum(known_kwh) if known_kwh else None
+    return {
+        "episodes": len(episodes),
+        "hours": round(hours, 1),
+        "drain_pct": round(pct, 2),
+        "drain_kwh": None if kwh is None else round(kwh, 2),
+        "rate_pct_per_day": round(pct / hours * 24, 2) if hours > 0 else None,
+        "rate_kwh_per_day": (
+            round(kwh / hours * 24, 2) if kwh is not None and hours > 0 else None
+        ),
+    }
+
+
+def _parked_verdict(
+    on: Mapping[str, Any], off: Mapping[str, Any]
+) -> str:
+    """``higher``, ``lower``, ``similar`` or ``insufficient``."""
+    if (
+        on["episodes"] < PARKED_MIN_CONDITION_EPISODES
+        or off["episodes"] < PARKED_MIN_CONDITION_EPISODES
+        or on["hours"] < PARKED_MIN_CONDITION_HOURS
+        or off["hours"] < PARKED_MIN_CONDITION_HOURS
+        or on["rate_pct_per_day"] is None
+        or off["rate_pct_per_day"] is None
+    ):
+        return "insufficient"
+    delta = on["rate_pct_per_day"] - off["rate_pct_per_day"]
+    tolerance = max(0.1, abs(off["rate_pct_per_day"]) * 0.15)
+    if delta > tolerance:
+        return "higher"
+    if delta < -tolerance:
+        return "lower"
+    return "similar"
+
+
+def _day_epoch(ts: int, tz: timezone) -> int:
+    moment = datetime.fromtimestamp(ts, tz)
+    return int(datetime(moment.year, moment.month, moment.day, tzinfo=tz).timestamp())
+
+
+def parked_drain(
+    *,
+    vin: str,
+    name: str | None,
+    usable_kwh: float | None,
+    episodes: Sequence[Mapping[str, Any]],
+    last_sample: Mapping[str, Any] | None,
+    rate: float | None,
+    currency: str,
+    first_day: str,
+    last_day: str,
+    signals_since: int | None,
+    wakes_since: int | None = None,
+    now: datetime,
+    tz: timezone,
+) -> dict[str, Any]:
+    """The Parked tab: how much the car drained standing still, and what ran.
+
+    The unit of measurement is the whole park session, not the interval between
+    two samples: XPENG reports charge in whole percent, so a 15-minute interval
+    that happens to cross a 1 % boundary reads as 4 %/h and one that does not
+    reads as zero. Averaged over a night, the same data gives the standby drain.
+
+    The comparison below is an association, never a proof. X-Guard, a 12 V socket
+    and the climate often run together and the owner switches them for reasons
+    of their own, so the payload says "higher with X-Guard on" and not "X-Guard
+    caused this".
+    """
+    usable = _f(usable_kwh)
+    all_episodes = [dict(episode) for episode in episodes]
+    plausible = [episode for episode in all_episodes if episode.get("plausible")]
+    long = [episode for episode in plausible if episode.get("grade") == "long"]
+
+    # Ongoing session: the newest sample is parked and belongs to the last run.
+    live_sample = last_sample if isinstance(last_sample, Mapping) else None
+    for episode in all_episodes:
+        episode["ongoing"] = False
+    if live_sample is not None and all_episodes:
+        newest_ts = int(live_sample.get("ts") or 0)
+        newest_parked = (
+            not live_sample.get("charging")
+            and not live_sample.get("plugged")
+            and live_sample.get("shift") not in ("D", "R", "N")
+        )
+        candidate = all_episodes[-1]
+        if newest_parked and int(candidate.get("ended_at") or 0) == newest_ts:
+            candidate["ongoing"] = True
+
+    # ── totals and the gap-free daily series ──
+    daily: dict[str, dict[str, Any]] = {}
+    cursor_day = date.fromisoformat(first_day)
+    last_date = date.fromisoformat(last_day)
+    while cursor_day <= last_date:
+        daily[cursor_day.isoformat()] = {
+            "day": cursor_day.isoformat(), "drain_pct": 0.0, "drain_kwh": 0.0,
+            "hours": 0.0, "episodes": 0, "wakes": 0, "has_kwh": False,
+        }
+        cursor_day += timedelta(days=1)
+    period_start = _day_epoch(
+        int(datetime.fromisoformat(first_day).replace(tzinfo=tz).timestamp()), tz
+    )
+    period_end = int(
+        (datetime.fromisoformat(last_day).replace(tzinfo=tz) + timedelta(days=1)).timestamp()
+    )
+
+    for episode in plausible:
+        started = int(episode.get("started_at") or 0)
+        ended = int(episode.get("ended_at") or 0)
+        total = max(1, ended - started)
+        started_iso = datetime.fromtimestamp(started, tz).date().isoformat()
+        if started_iso in daily:
+            daily[started_iso]["episodes"] += 1
+        cursor = max(started, period_start)
+        stop = min(ended, period_end)
+        while cursor < stop:
+            day_start = _day_epoch(cursor, tz)
+            day_end = int(
+                (datetime.fromtimestamp(day_start, tz) + timedelta(days=1)).timestamp()
+            )
+            segment_end = min(stop, day_end)
+            share = (segment_end - cursor) / total
+            key = datetime.fromtimestamp(cursor, tz).date().isoformat()
+            bucket = daily.get(key)
+            if bucket is not None:
+                bucket["drain_pct"] += (_f(episode.get("drain_pct")) or 0.0) * share
+                bucket["hours"] += (segment_end - cursor) / 3600.0
+                if episode.get("drain_kwh") is not None:
+                    bucket["drain_kwh"] += (_f(episode.get("drain_kwh")) or 0.0) * share
+                    bucket["has_kwh"] = True
+            cursor = segment_end
+        # Wake-ups belong to the day they happened on, not to the drain split.
+        for wake_ts in episode.get("wake_times") or []:
+            wake_day = datetime.fromtimestamp(int(wake_ts), tz).date().isoformat()
+            if wake_day in daily:
+                daily[wake_day]["wakes"] += 1
+
+    series = []
+    for bucket in daily.values():
+        series.append({
+            "day": bucket["day"],
+            "drain_pct": round(bucket["drain_pct"], 2),
+            "drain_kwh": round(bucket["drain_kwh"], 2) if bucket["has_kwh"] else None,
+            "hours": round(bucket["hours"], 1),
+            "episodes": bucket["episodes"],
+            "wakes": bucket["wakes"],
+            "cost": (
+                round(bucket["drain_kwh"] * rate, 2)
+                if bucket["has_kwh"] and rate and rate > 0 else None
+            ),
+        })
+
+    totals = _parked_group(plausible)
+    totals["excluded"] = len(all_episodes) - len(plausible)
+    totals["cost"] = (
+        round(totals["drain_kwh"] * rate, 2)
+        if totals["drain_kwh"] is not None and rate and rate > 0 else None
+    )
+    # Wakes are counted over the sessions the totals already use, so the rate
+    # and the wake count describe the same set of parks.
+    total_wakes = sum(int(_f(episode.get("wakes")) or 0) for episode in plausible)
+    integration_wakes = sum(
+        int(_f(episode.get("wakes_integration")) or 0) for episode in plausible
+    )
+    totals["wakes"] = total_wakes
+    totals["wakes_integration"] = integration_wakes
+    totals["wakes_car"] = total_wakes - integration_wakes
+    # The rate uses only the park time wake recording actually covered: a store
+    # that began recording yesterday and holds a month of parks would otherwise
+    # report a rate diluted by sessions nobody watched.
+    tracked_seconds = 0.0
+    if wakes_since is not None:
+        for episode in plausible:
+            start = max(int(episode.get("started_at") or 0), int(wakes_since))
+            end = int(episode.get("ended_at") or 0)
+            if end > start:
+                tracked_seconds += end - start
+    totals["wakes_hours"] = round(tracked_seconds / 3600, 1)
+    totals["wakes_per_day"] = (
+        round(total_wakes / (tracked_seconds / 3600) * 24, 2)
+        if tracked_seconds > 0 else None
+    )
+    totals["drain_kwh_per_wake"] = (
+        round(totals["drain_kwh"] / total_wakes, 3)
+        if totals["drain_kwh"] is not None and total_wakes else None
+    )
+
+    # ── conditions ──
+    conditions: list[dict[str, Any]] = []
+    for key, label in PARKED_CONDITIONS:
+        on: list[Mapping[str, Any]] = []
+        off: list[Mapping[str, Any]] = []
+        for episode in long:
+            state = _classify(episode, key)
+            if state is True:
+                on.append(episode)
+            elif state is False:
+                off.append(episode)
+        if not on and not off:
+            continue
+        on_stats = _parked_group(on)
+        off_stats = _parked_group(off)
+        verdict = _parked_verdict(on_stats, off_stats)
+        delta = None
+        if (
+            on_stats["rate_pct_per_day"] is not None
+            and off_stats["rate_pct_per_day"] is not None
+        ):
+            delta = round(
+                on_stats["rate_pct_per_day"] - off_stats["rate_pct_per_day"], 2
+            )
+        conditions.append({
+            "key": key,
+            "label": label,
+            "on": on_stats,
+            "off": off_stats,
+            "delta_pct_per_day": delta,
+            "verdict": verdict,
+        })
+
+    hot = [
+        episode for episode in long
+        if _f(episode.get("cabin_max_c")) is not None
+    ]
+    if hot:
+        on = [
+            episode for episode in hot
+            if (_f(episode.get("cabin_max_c")) or 0) >= PARKED_HOT_CABIN_C
+        ]
+        off = [episode for episode in hot if episode not in on]
+        on_stats, off_stats = _parked_group(on), _parked_group(off)
+        conditions.append({
+            "key": "cabin_hot",
+            "label": f"Cabin {PARKED_HOT_CABIN_C:.0f} °C or hotter",
+            "on": on_stats,
+            "off": off_stats,
+            "delta_pct_per_day": (
+                round(on_stats["rate_pct_per_day"] - off_stats["rate_pct_per_day"], 2)
+                if on_stats["rate_pct_per_day"] is not None
+                and off_stats["rate_pct_per_day"] is not None else None
+            ),
+            "verdict": _parked_verdict(on_stats, off_stats),
+        })
+
+    # ── X-Guard × 12 V socket, the pair the owner asked about ──
+    combos: list[dict[str, Any]] = []
+    for xguard in (True, False):
+        for trunk in (True, False):
+            group = []
+            for episode in long:
+                if _classify(episode, "xguard") != xguard:
+                    continue
+                if _classify(episode, "trunk_power") != trunk:
+                    continue
+                group.append(episode)
+            if not group:
+                continue
+            label = (
+                "X-Guard + 12 V socket" if xguard and trunk
+                else "X-Guard only" if xguard
+                else "12 V socket only" if trunk
+                else "neither recorded"
+            )
+            combos.append({
+                "label": label,
+                "xguard": xguard,
+                "trunk_power": trunk,
+                **_parked_group(group),
+            })
+
+    findings: list[str] = []
+    for condition in conditions:
+        if condition["verdict"] in ("higher", "lower"):
+            more = "more" if condition["verdict"] == "higher" else "less"
+            findings.append(
+                f"{condition['label']}: {abs(condition['delta_pct_per_day']):.2f} %/day "
+                f"{more} drain than when it is off "
+                f"({condition['on']['hours']:.1f} h on vs {condition['off']['hours']:.1f} h off)."
+            )
+    if not findings:
+        comparable = [
+            condition for condition in conditions
+            if condition["verdict"] != "insufficient"
+        ]
+        if comparable:
+            findings.append(
+                "No recorded condition separates the park sessions yet; the "
+                "drain shown is the car's standby load."
+            )
+        else:
+            findings.append(
+                "A comparison needs at least two long parks with the cause "
+                "signal reported for most of each; until then the drain shown "
+                "is the total, not an attributed one."
+            )
+
+    if total_wakes:
+        rate = totals["wakes_per_day"]
+        wake_note = (
+            f"{total_wakes} wake-up{'s' if total_wakes != 1 else ''} in "
+            f"{totals['wakes_hours']:.1f} parked hours"
+            + (f" ({rate:.1f}/day)" if rate is not None else "")
+            + f"; {integration_wakes} asked for by this integration."
+        )
+    else:
+        wake_note = (
+            "No wake-up recorded yet: a wake needs a full state after at least "
+            "ten minutes without one."
+        )
+
+    # ── live / ongoing ──
+    live: dict[str, Any] = {"available": False}
+    if live_sample is not None:
+        ongoing = next((e for e in all_episodes if e.get("ongoing")), None)
+        live = {
+            "available": True,
+            "ts": live_sample.get("ts"),
+            "soc": _round(_f(live_sample.get("soc")), 0),
+            "range_km": _round(_f(live_sample.get("range_km")), 0),
+            "parked": bool(
+                not live_sample.get("charging")
+                and not live_sample.get("plugged")
+                and live_sample.get("shift") not in ("D", "R", "N")
+                and (_f(live_sample.get("speed_kmh")) or 0) < 3
+            ),
+            "xguard": live_sample.get("xguard"),
+            "trunk_power": live_sample.get("trunk_power"),
+            "hvac": live_sample.get("hvac"),
+            "keep_warm": live_sample.get("keep_warm"),
+            "hvac_kind": live_sample.get("hvac_kind"),
+            "cabin_c": _round(_f(live_sample.get("cabin_c")), 1),
+            "parked_since": ongoing.get("started_at") if ongoing else None,
+            "parked_seconds": ongoing.get("seconds") if ongoing else None,
+            "parked_drain_pct": ongoing.get("drain_pct") if ongoing else None,
+            "wakes": ongoing.get("wakes") if ongoing else None,
+        }
+
+    return {
+        "vehicle": {"vin": vin, "name": name, "usable_kwh": usable},
+        "period": {"from": first_day, "to": last_day},
+        "generated_at": int(now.timestamp()),
+        "currency": currency,
+        "rate": rate,
+        "totals": totals,
+        "daily": series,
+        "episodes": all_episodes,
+        "conditions": conditions,
+        "combinations": combos,
+        "findings": findings,
+        "live": live,
+        "signals": {
+            "since": signals_since,
+            "recorded": signals_since is not None,
+        },
+        "wake_tracking": {
+            "since": wakes_since,
+            "recorded": wakes_since is not None,
+        },
+        "note": (
+            "Rates compare whole park sessions of four hours or more; charge is "
+            "reported in whole percent, so shorter sessions cannot resolve the "
+            "standby drain. Conditions overlap and are not switched at random, "
+            "so a difference is an association, not proof of cause."
+        ),
+        "wake_note": wake_note,
+    }

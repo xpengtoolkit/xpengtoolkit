@@ -372,7 +372,7 @@ class MigrationTest(unittest.TestCase):
         self.assertIn("origin", columns)
         self.assertIn("pack_volt_min", columns)
         self.assertIn("track_source", trip_columns)
-        self.assertEqual(version, "4")
+        self.assertEqual(version, str(store.SCHEMA_VERSION))
 
 
 if __name__ == "__main__":

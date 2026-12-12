@@ -158,6 +158,27 @@ def _position(lat: Any, lon: Any) -> tuple[float | None, float | None]:
     return latitude, longitude
 
 
+def _on(value: Any) -> int | None:
+    """A switch reading as 1/0, or None when the frame did not say.
+
+    A missing field is not an "off": the parked-drain analysis counts exposure
+    only over the intervals a signal was actually reported, and a store that
+    treats silence as off would credit every earlier car with "X-Guard off".
+    """
+    number = _number(value)
+    if number is None:
+        return None
+    return 1 if number > 0 else 0
+
+
+def _any_on(*values: int | None) -> int | None:
+    """OR over readings, ignoring the ones that were not reported."""
+    known = [value for value in values if value is not None]
+    if not known:
+        return None
+    return 1 if any(value == 1 for value in known) else 0
+
+
 def cable_attached(charge: Mapping[str, Any]) -> bool:
     """Whether a connector is in the port, by the integration's own rule."""
     state = _number(charge.get("charging_state"))
@@ -194,6 +215,9 @@ def normalize_sample(
     ext = _section(content, "instant", "ext")
     hvac = _section(content, "instant", "hvac")
     tpms = _section(content, "instant", "tpms")
+    trunk = _section(content, "instant", "trunkPower")
+    seat = _section(content, "instant", "seat")
+    steer = _section(content, "instant", "steerWheel")
 
     soc = _valid_soc(charge.get("battery_soc"))
     odometer_km = _number(odometer.get("total_mileage"))
@@ -215,6 +239,26 @@ def normalize_sample(
         interval_drive.get("latitude"), interval_drive.get("longitude")
     )
 
+    # The parked-drain causes. Each is tri-state: on, off, or not reported. X-Guard
+    # and the 12 V socket are the two the owner can leave running without noticing;
+    # climate and battery preheating are the seasonal ones.
+    xguard = _on(ext.get("soldier_camera_status"))
+    trunk_power = _on(trunk.get("powerSwitch"))
+    quick_cool = _on(hvac.get("hvac_quick_cool_mode"))
+    quick_warm = _on(hvac.get("hvac_quick_warm_mode"))
+    hvac_flag = _any_on(
+        _on(hvac.get("hvac_on")),
+        quick_cool,
+        quick_warm,
+        _on(seat.get("driver_seat_heat")),
+        _on(seat.get("passenger_seat_heat")),
+        _on(seat.get("left_rear_seat_heat")),
+        _on(seat.get("right_rear_seat_heat")),
+        _on(steer.get("steering_wheel_heat")),
+    )
+    hvac_kind = "cool" if quick_cool == 1 else "heat" if quick_warm == 1 else None
+    keep_warm = _on(charge.get("battery_keep_warm_status"))
+
     row = {
         "vin": vin,
         "ts": int(ts),
@@ -229,6 +273,11 @@ def normalize_sample(
         "charging": 1 if charging else 0,
         "plugged": 1 if plugged else 0,
         "shift": shift,
+        "xguard": xguard,
+        "trunk_power": trunk_power,
+        "hvac": hvac_flag,
+        "hvac_kind": hvac_kind,
+        "keep_warm": keep_warm,
         "cabin_c": _number(hvac.get("hvac_inner_temp_float")),
         "outside_c": None,
         "tyre_fl": _number(tpms.get("tpms_pressure_fl")),
@@ -271,6 +320,89 @@ def activity(sample: Mapping[str, Any]) -> str:
 #: already generous.
 SAMPLE_INTERVAL_SECONDS = {"driving": 30, "charging": 60, "parked": 900}
 
+# ── parked drain ────────────────────────────────────────────
+
+#: The cause signals a parked sample can carry. All are tri-state: 1 on, 0 off,
+#: NULL "the frame did not say".
+PARKED_FLAGS: tuple[str, ...] = ("xguard", "trunk_power", "hvac", "keep_warm")
+
+#: A stop shorter than this is a coffee break, not a park worth a row in the log.
+PARKED_MIN_SECONDS = 30 * 60
+
+#: Only a long park gives a rate that survives whole-percent charge reporting.
+#: At 15 min sampling a 1 % step over 30 min reads as 2 %/h; over 4 h it reads
+#: as 0.25 %/h, which is the order of the standby drain being measured.
+PARKED_ATTRIBUTION_SECONDS = 4 * 3600
+
+#: The coordinator's own plausibility cap: a parked G6 loses at most ~2 %/h even
+#: with X-Guard recording, so a faster drop over a long gap means a drive the
+#: push stream never described. Such an episode is shown but left out of rates.
+PARKED_MAX_RATE_PCT_PER_H = 3.0
+PARKED_MAX_STEP_PCT = 12.0
+
+#: A wake is a *full state* after this much quiet. A parked car answering a
+#: passive query with a stub never reaches the store at all - the MQTT client
+#: drops it before the coordinator - so all this gap has to separate is "the car
+#: was asleep" from "the car was still busy talking". Partials do not count as
+#: wakes: the car sends them while it is already awake, and counting them would
+#: turn one wake into a dozen.
+WAKE_GAP_SECONDS = 600
+
+#: A full state this soon after one of *this integration's* force-uploads is
+#: attributed to that request. A passive query does not qualify: it does not wake
+#: a sleeping car, it only asks.
+WAKE_ATTRIBUTION_SECONDS = 300
+
+
+def wake_row(
+    previous_frame_ts: int | None,
+    frame_ts: int,
+    sample: Mapping[str, Any],
+    *,
+    kind: str | None,
+    frame_bytes: int | None = None,
+    mode: float | None = None,
+    query_kind: str | None = None,
+    query_at: int | None = None,
+) -> dict[str, Any] | None:
+    """One wake row for a frame, or None when the frame does not prove a wake.
+
+    The evidence is a full state after at least ``WAKE_GAP_SECONDS`` of silence.
+    Everything else is a partial (the car was already awake), a stub (never gets
+    this far) or a moving/charging car, which is not parked and whose drain is
+    already accounted for elsewhere.
+
+    ``source`` is the useful half: a full state that follows a force-upload this
+    integration sent is a wake we asked for, and one that does not is the car
+    waking on its own (the app, the key, a 12 V top-up, a scheduled task).
+    """
+    if kind != "full":
+        return None
+    if not is_parked_sample(sample):
+        return None
+    if previous_frame_ts is None:
+        return None
+    gap = int(frame_ts) - int(previous_frame_ts)
+    if gap < WAKE_GAP_SECONDS:
+        return None
+    integration = (
+        query_kind == "force_upload"
+        and query_at is not None
+        and 0 <= int(frame_ts) - int(query_at) <= WAKE_ATTRIBUTION_SECONDS
+    )
+    soc = _number(sample.get("soc"))
+    return {
+        "vin": sample.get("vin"),
+        "ts": int(frame_ts),
+        "kind": kind,
+        "bytes": None if frame_bytes is None else int(frame_bytes),
+        "soc": soc,
+        "mode": _number(mode),
+        "source": "integration" if integration else "car",
+        "query_kind": query_kind,
+        "gap_s": gap,
+    }
+
 
 def should_store(
     previous: Mapping[str, Any] | None,
@@ -300,6 +432,172 @@ def should_store(
         return True
     interval = SAMPLE_INTERVAL_SECONDS[activity(current)]
     return int(current["ts"]) - int(last_stored_ts) >= interval
+
+
+def is_parked_sample(sample: Mapping[str, Any]) -> bool:
+    """Whether one sample can start or continue a parked episode.
+
+    Deliberately conservative: charging, a cable in the port, or drive evidence
+    (speed or a non-P gear) all disqualify it. A REST widget sample carries no
+    gear or speed, so it counts as parked - it is the only reading a sleeping
+    car gives, and a drive the widget catches mid-way is rare enough that the
+    episode's own rate check catches the damage.
+    """
+    if sample.get("charging"):
+        return False
+    if sample.get("plugged"):
+        return False
+    speed = _number(sample.get("speed_kmh"))
+    if speed is not None and speed >= MOVING_SPEED_KMH:
+        return False
+    return sample.get("shift") not in ("D", "R", "N")
+
+
+def _flag_exposure(
+    rows: Sequence[Mapping[str, Any]], key: str
+) -> tuple[float, float]:
+    """Seconds a flag was on, and seconds it was reported, over consecutive rows.
+
+    The interval between two samples is attributed to the *later* sample: a
+    change is observed at the first reading that shows it, never before. A
+    sample that does not report the flag contributes to neither total.
+    """
+    on = 0.0
+    known = 0.0
+    for previous, current in zip(rows, rows[1:]):
+        dt = int(current.get("ts") or 0) - int(previous.get("ts") or 0)
+        if dt <= 0:
+            continue
+        value = _number(current.get(key))
+        if value is None:
+            continue
+        known += dt
+        if value > 0:
+            on += dt
+    return on, known
+
+
+def _cabin_stats(rows: Sequence[Mapping[str, Any]]) -> tuple[float | None, float | None]:
+    values = [value for value in (_number(row.get("cabin_c")) for row in rows)
+              if value is not None]
+    if not values:
+        return None, None
+    return max(values), round(sum(values) / len(values), 1)
+
+
+def _kind_time(rows: Sequence[Mapping[str, Any]]) -> str | None:
+    """The quick mode that ran longest during the episode, if any."""
+    totals: dict[str, float] = {}
+    for previous, current in zip(rows, rows[1:]):
+        kind = current.get("hvac_kind")
+        if kind not in ("cool", "heat"):
+            continue
+        dt = int(current.get("ts") or 0) - int(previous.get("ts") or 0)
+        if dt > 0:
+            totals[kind] = totals.get(kind, 0.0) + dt
+    if not totals:
+        return None
+    return max(totals, key=totals.get)
+
+
+def segment_parked(
+    samples: Sequence[Mapping[str, Any]],
+    *,
+    capacity_kwh: float | None = None,
+    wakes: Sequence[Mapping[str, Any]] = (),
+) -> list[dict[str, Any]]:
+    """Split ordered samples into parked episodes with their drain and causes.
+
+    An episode is a run of parked samples. Gaps inside the run are kept: a car
+    that stops reporting for six hours is asleep, not moving, and its charge
+    still falls. A drive or a charge in between ends the run. The drain is the
+    state-of-charge difference between the first and last sample that reported
+    one - an estimate, because XPENG reports charge in whole percent - and the
+    per-flag exposure is computed only over intervals where that flag was
+    actually reported, so an older frame's silence never counts as "off".
+
+    ``wakes`` are the full-state wake rows for the same window; each episode gets
+    the ones inside it, split by whether this integration asked for the wake.
+    """
+    episodes: list[dict[str, Any]] = []
+    run: list[Mapping[str, Any]] = []
+
+    def flush() -> None:
+        if not run:
+            return
+        rows = list(run)
+        run.clear()
+        known = [row for row in rows if _number(row.get("soc")) is not None]
+        if len(known) < 2:
+            return
+        started, ended = int(known[0]["ts"]), int(known[-1]["ts"])
+        seconds = ended - started
+        if seconds < PARKED_MIN_SECONDS:
+            return
+        window = [row for row in rows if started <= int(row["ts"]) <= ended]
+        soc_start = _number(known[0].get("soc"))
+        soc_end = _number(known[-1].get("soc"))
+        drop = max(0.0, (soc_start or 0.0) - (soc_end or 0.0))
+        hours = seconds / 3600
+        rate = drop / hours if hours > 0 else 0.0
+        drain_kwh = None
+        if capacity_kwh:
+            drain_kwh = round(drop / 100.0 * capacity_kwh, 3)
+        flags: dict[str, dict[str, Any]] = {}
+        for key in PARKED_FLAGS:
+            on, observed = _flag_exposure(window, key)
+            flags[key] = {
+                "seconds": int(on),
+                "observed_s": int(observed),
+                "on_share": round(on / observed, 3) if observed > 0 else None,
+            }
+        cabin_max, cabin_mean = _cabin_stats(window)
+        inside = [
+            wake for wake in wakes
+            if started <= int(wake.get("ts") or 0) <= ended
+        ]
+        episodes.append({
+            "id": f"park:{known[0].get('vin')}:{started}",
+            "vin": known[0].get("vin"),
+            "started_at": started,
+            "ended_at": ended,
+            "seconds": seconds,
+            "soc_start": soc_start,
+            "soc_end": soc_end,
+            "drain_pct": round(drop, 2),
+            "drain_kwh": drain_kwh,
+            "rate_pct_per_h": round(rate, 3),
+            "rate_kwh_per_h": (
+                round(rate / 100.0 * capacity_kwh, 3) if capacity_kwh else None
+            ),
+            "rate_pct_per_day": round(rate * 24, 2),
+            "rate_kwh_per_day": (
+                round(rate / 100.0 * capacity_kwh * 24, 2) if capacity_kwh else None
+            ),
+            "plausible": (
+                drop <= PARKED_MAX_STEP_PCT
+                and rate <= PARKED_MAX_RATE_PCT_PER_H
+            ),
+            "grade": "long" if seconds >= PARKED_ATTRIBUTION_SECONDS else "short",
+            "cabin_max_c": None if cabin_max is None else round(cabin_max, 1),
+            "cabin_mean_c": cabin_mean,
+            "hvac_kind": _kind_time(window),
+            "flags": flags,
+            "samples": len(window),
+            "wakes": len(inside),
+            "wakes_integration": sum(
+                1 for wake in inside if wake.get("source") == "integration"
+            ),
+            "wake_times": [int(wake["ts"]) for wake in inside],
+        })
+
+    for sample in samples:
+        if is_parked_sample(sample):
+            run.append(sample)
+        else:
+            flush()
+    flush()
+    return episodes
 
 
 # ── trips ───────────────────────────────────────────────────

@@ -38,6 +38,9 @@ _LOGGER = logging.getLogger(__name__)
 #: and the point at which dropping is better than growing without bound.
 QUEUE_SIZE = 2000
 
+#: Wakes are rare (a handful a day), so this only has to cover a stalled disk.
+WAKE_QUEUE_SIZE = 200
+
 #: A frame whose own timestamp is older than this is not evidence of the car
 #: *now*: a restored cache is hours old and must not be written as a new sample.
 #: The REST fallback deliberately does not move ``last_data_timestamp``, so the
@@ -94,6 +97,12 @@ class CardataRecorder:
         self._remove_listener = None
         self._last_sample: dict[str, Any] | None = None
         self._last_stored_ts: int | None = None
+        self._wake_queue: queue.Queue[dict[str, Any]] = queue.Queue(
+            maxsize=WAKE_QUEUE_SIZE
+        )
+        self._last_frame_seq = 0
+        self._last_frame_at: float | None = None
+        self._wakes_written = 0
         self._dropped = 0
         self._written = 0
         self._last_write: float | None = None
@@ -141,6 +150,10 @@ class CardataRecorder:
         if last is not None:
             self._last_sample = last
             self._last_stored_ts = int(last["ts"])
+        # A wake is measured against the previous frame, and a restart has none.
+        # Counting from now means the first frame after a reload can never be
+        # mistaken for one; the gap a real wake needs is longer than a reload.
+        self._last_frame_at = time.time()
 
     # ── the hot path ───────────────────────────────────────
 
@@ -172,6 +185,9 @@ class CardataRecorder:
         )
         if sample is None:
             return
+        # Before the throttle: a wake is a frame, not a row, and the frames that
+        # matter are exactly the ones the 15-minute parked cadence would skip.
+        self._note_frame(sample)
         if not cardata_derive.should_store(
             self._last_sample, sample, self._last_stored_ts
         ):
@@ -183,6 +199,43 @@ class CardataRecorder:
         except queue.Full:
             self._dropped += 1
 
+    def _note_frame(self, sample: Mapping[str, Any]) -> None:
+        """Turn a full-state frame after a quiet gap into a wake row.
+
+        The rules live in ``cardata_derive.wake_row``; this only supplies the
+        frame's own facts (kind, size, mode) and the poll that was sent last, so
+        a wake this integration asked for can be told from one the car did on
+        its own.
+        """
+        coordinator = self.coordinator
+        frame_at = getattr(coordinator, "last_frame_at", None)
+        seq = int(getattr(coordinator, "frame_seq", 0) or 0)
+        if frame_at is None or seq == self._last_frame_seq:
+            return
+        previous = self._last_frame_at
+        self._last_frame_seq = seq
+        self._last_frame_at = float(frame_at)
+        if previous is None:
+            return
+        status = getattr(coordinator, "poll_status", None) or {}
+        query_at = status.get("last_query_at")
+        row = cardata_derive.wake_row(
+            previous,
+            int(frame_at),
+            sample,
+            kind=getattr(coordinator, "last_frame_kind", None),
+            frame_bytes=getattr(coordinator, "last_frame_bytes", None),
+            mode=getattr(coordinator, "last_frame_mode", None),
+            query_kind=status.get("last_query_kind"),
+            query_at=int(query_at) if query_at else None,
+        )
+        if row is None:
+            return
+        try:
+            self._wake_queue.put_nowait(row)
+        except queue.Full:
+            self._dropped += 1
+
     # ── the writer thread ──────────────────────────────────
 
     def _run(self) -> None:
@@ -190,6 +243,7 @@ class CardataRecorder:
         next_prune = time.time() + PRUNE_INTERVAL_SECONDS
         while not self._stop.is_set():
             batch: list[dict[str, Any]] = []
+            wakes: list[dict[str, Any]] = []
             try:
                 batch.append(self._queue.get(timeout=1.0))
             except queue.Empty:
@@ -199,11 +253,17 @@ class CardataRecorder:
                     batch.append(self._queue.get_nowait())
                 except queue.Empty:
                     break
+            while len(wakes) < 200:
+                try:
+                    wakes.append(self._wake_queue.get_nowait())
+                except queue.Empty:
+                    break
             now = time.time()
             try:
-                if batch:
+                if batch or wakes:
                     with cardata_store.opened(self.store_path) as conn:
-                        written = cardata_store.insert_samples(conn, batch)
+                        written = cardata_store.insert_samples(conn, batch) if batch else 0
+                        self._wakes_written += cardata_store.insert_wakes(conn, wakes)
                     self._written += written
                     self._last_write = now
                 if now >= next_derive:
@@ -227,11 +287,18 @@ class CardataRecorder:
                 rows.append(self._queue.get_nowait())
             except queue.Empty:
                 break
-        if not rows:
+        wakes: list[dict[str, Any]] = []
+        while True:
+            try:
+                wakes.append(self._wake_queue.get_nowait())
+            except queue.Empty:
+                break
+        if not rows and not wakes:
             return
         try:
             with cardata_store.opened(self.store_path) as conn:
                 self._written += cardata_store.insert_samples(conn, rows)
+                self._wakes_written += cardata_store.insert_wakes(conn, wakes)
             self._last_write = time.time()
         except Exception as err:  # noqa: BLE001
             _LOGGER.warning("XPENG cardata final flush failed: %s", err)
@@ -268,6 +335,7 @@ class CardataRecorder:
         cutoff = int(now) - self.retention_days * 86400
         with cardata_store.opened(self.store_path) as conn:
             removed = cardata_store.delete_samples_before(conn, self.vin, cutoff)
+            cardata_store.delete_wakes_before(conn, self.vin, cutoff)
             archived = cardata_store.delete_export_samples_before(conn, self.vin, cutoff)
         if removed or archived:
             _LOGGER.info(
@@ -284,6 +352,7 @@ class CardataRecorder:
             "running": bool(self._thread and self._thread.is_alive()),
             "started_at": self._started_at,
             "written": self._written,
+            "wakes": self._wakes_written,
             "dropped": self._dropped,
             "last_write": self._last_write,
             "last_error": self._last_error,

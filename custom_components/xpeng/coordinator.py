@@ -187,6 +187,17 @@ class XPengDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # restart, and read by the last-renewal sensor.
         self.last_renewal: datetime | None = None
         self.last_data_timestamp: datetime | None = None
+        #: The last accepted MQTT frame as a *frame* rather than as state: when it
+        #: arrived, what shape it had, how big it was, and the vehicle mode it
+        #: carried. The parked-drain analysis reads these to tell a wake (a full
+        #: state after a quiet gap) from the chatter of a car that is already
+        #: awake. ``frame_seq`` lets a listener tell a fresh frame from a second
+        #: notification for the same one.
+        self.frame_seq: int = 0
+        self.last_frame_at: float | None = None
+        self.last_frame_kind: str | None = None
+        self.last_frame_bytes: int | None = None
+        self.last_frame_mode: float | None = None
         # Distinct from last_data_timestamp: only bumped when a message
         # actually carried fresh charge/odometer data, not just any MQTT
         # traffic (partial pings for door/window/ext must not mask staleness
@@ -486,6 +497,11 @@ class XPengDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """
         has_fresh_energy_data = data.pop("has_fresh_energy_data", False)
         has_door_data = data.pop("has_door_data", False)
+        # Frame facts, not state: popped here so they never reach the persisted
+        # state or the MQTT client's partial-merge baseline.
+        frame_kind = data.pop("frame_kind", None)
+        frame_bytes = data.pop("frame_bytes", None)
+        frame_mode = data.pop("frame_mode", None)
         # Held before anything below replaces it: whether this frame moved an
         # energy value is decided against the state it is replacing.
         previous = self._last_full_data
@@ -521,6 +537,17 @@ class XPengDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # downstream - parked drain, TeslaMate, the recorder - ever sees the -1.
         data = with_previous_charge(data, self._last_full_data)
         self._last_full_data = data
+        frame_now = time.time()
+        # getattr: test doubles build the coordinator with object.__new__ and
+        # never run __init__.
+        self.frame_seq = int(getattr(self, "frame_seq", 0) or 0) + 1
+        self.last_frame_at = frame_now
+        self.last_frame_kind = frame_kind
+        try:
+            self.last_frame_bytes = int(frame_bytes) if frame_bytes is not None else None
+        except (TypeError, ValueError):
+            self.last_frame_bytes = None
+        self.last_frame_mode = frame_mode
         self.last_data_timestamp = datetime.now(timezone.utc)
         self.gps_fix.observe(data, self.last_data_timestamp.timestamp())
         # Before _update_parked_consumption, which reads vehicle_parked; and

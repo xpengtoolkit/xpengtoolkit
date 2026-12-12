@@ -1413,6 +1413,18 @@ class XPengMQTTClient:
                     # coordinator cannot tell a fresh lock report from a stale
                     # one after the merge.
                     "has_door_data": bool(instant.get("door")),
+                    # A full state is the shape a sleeping car only sends after
+                    # it has woken: the park analysis counts these, after a quiet
+                    # gap, as wake-ups. The size is kept because it is the cheapest
+                    # way to tell a real full state (4.9 KB on a G6) from the
+                    # short ack a sleeping car gives a query (244 B).
+                    "frame_kind": "full" if is_full else "partial",
+                    "frame_bytes": payload_len,
+                    "frame_mode": (
+                        instant.get("ext", {}).get("vehicleMode")
+                        if isinstance(instant.get("ext"), dict)
+                        else None
+                    ),
                 }
                 if self._state_callback is None or self._state_callback(vehicle_data) is not False:
                     # Store as last full content for merging with partial responses
@@ -1500,6 +1512,15 @@ class XPengMQTTClient:
                     # True only when THIS message carried a door block - see the
                     # full-state branch above and issue #32.
                     "has_door_data": bool(instant.get("door")),
+                    # A partial never counts as a wake: the car sends these while
+                    # it is already awake. Recorded anyway so the frame clock runs.
+                    "frame_kind": "partial",
+                    "frame_bytes": payload_len,
+                    "frame_mode": (
+                        instant.get("ext", {}).get("vehicleMode")
+                        if isinstance(instant.get("ext"), dict)
+                        else None
+                    ),
                 }
                 # A partial can carry the stale snapshot's charge too, so the
                 # same acceptance test applies: a refused state must not stamp

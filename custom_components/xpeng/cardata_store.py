@@ -32,11 +32,12 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import time
 from contextlib import contextmanager
 from typing import Any, Iterable, Iterator, Sequence
 
 #: Bumped when a change needs new DDL. Existing files are migrated forward.
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 6
 
 #: Seconds a reader waits on a writer before giving up. A batch insert is small
 #: and frequent, so anything beyond this means a real problem worth raising.
@@ -70,6 +71,13 @@ CREATE TABLE IF NOT EXISTS samples (
     charging    INTEGER,
     plugged     INTEGER,
     shift       TEXT,
+    -- Parked-drain causes. NULL means the frame did not say, which is not the
+    -- same as "off"; the park analysis counts only what was reported.
+    xguard      INTEGER,
+    trunk_power INTEGER,
+    hvac        INTEGER,
+    hvac_kind   TEXT,
+    keep_warm   INTEGER,
     cabin_c     REAL,
     outside_c   REAL,
     tyre_fl     REAL,
@@ -77,6 +85,22 @@ CREATE TABLE IF NOT EXISTS samples (
     tyre_rl     REAL,
     tyre_rr     REAL,
     source      TEXT,
+    PRIMARY KEY (vin, ts)
+) WITHOUT ROWID;
+
+-- A wake is a full-state frame after a quiet gap: the car booted its telemetry
+-- after being asleep. ``source`` says whether this integration asked for it
+-- (the watchdog, a button, the active cadence) or the car woke on its own.
+CREATE TABLE IF NOT EXISTS wakes (
+    vin        TEXT NOT NULL,
+    ts         INTEGER NOT NULL,
+    kind       TEXT,
+    bytes      INTEGER,
+    soc        REAL,
+    mode       INTEGER,
+    source     TEXT,
+    query_kind TEXT,
+    gap_s      INTEGER,
     PRIMARY KEY (vin, ts)
 ) WITHOUT ROWID;
 
@@ -201,8 +225,9 @@ CREATE TABLE IF NOT EXISTS imports (
 
 SAMPLE_COLUMNS: tuple[str, ...] = (
     "vin", "ts", "soc", "range_km", "odometer_km", "speed_kmh", "power_kw",
-    "lat", "lon", "heading", "charging", "plugged", "shift", "cabin_c",
-    "outside_c", "tyre_fl", "tyre_fr", "tyre_rl", "tyre_rr", "source",
+    "lat", "lon", "heading", "charging", "plugged", "shift", "xguard",
+    "trunk_power", "hvac", "hvac_kind", "keep_warm", "cabin_c", "outside_c",
+    "tyre_fl", "tyre_fr", "tyre_rl", "tyre_rr", "source",
 )
 
 
@@ -236,6 +261,11 @@ def init_db(conn: sqlite3.Connection) -> None:
     if version is not None and current < SCHEMA_VERSION:
         _upgrade(conn, current)
     _set_meta(conn, "schema_version", str(SCHEMA_VERSION))
+    # When wake recording began. Wakes are derived from the frame stream, not
+    # from the samples, so there is no row that dates the start; without this a
+    # store with no wakes in it looks like a store that cannot record them.
+    if _get_meta(conn, "wakes_since") is None:
+        _set_meta(conn, "wakes_since", str(int(time.time())))
     conn.commit()
 
 
@@ -288,6 +318,21 @@ def _upgrade(conn: sqlite3.Connection, from_version: int) -> None:
             conn.execute("ALTER TABLE trips ADD COLUMN track_source TEXT")
         except sqlite3.OperationalError:
             pass
+    if from_version < 5:
+        # Parked-drain causes. A store written before schema 5 keeps every row
+        # it had; the new columns stay NULL, which the analysis reads as "not
+        # reported" rather than "off".
+        for statement in (
+            "ALTER TABLE samples ADD COLUMN xguard INTEGER",
+            "ALTER TABLE samples ADD COLUMN trunk_power INTEGER",
+            "ALTER TABLE samples ADD COLUMN hvac INTEGER",
+            "ALTER TABLE samples ADD COLUMN hvac_kind TEXT",
+            "ALTER TABLE samples ADD COLUMN keep_warm INTEGER",
+        ):
+            try:
+                conn.execute(statement)
+            except sqlite3.OperationalError:
+                pass
 
 
 @contextmanager
@@ -413,9 +458,88 @@ def newest_sample(conn: sqlite3.Connection, vin: str) -> int | None:
     return None if row is None or row["ts"] is None else int(row["ts"])
 
 
+def signals_since(conn: sqlite3.Connection, vin: str) -> int | None:
+    """First sample that carries a parked-drain cause signal.
+
+    The columns arrived in schema 5, so a store can hold months of drain data
+    with no cause data at all. The page says so instead of implying the causes
+    were off for all of it.
+    """
+    row = conn.execute(
+        "SELECT MIN(ts) AS ts FROM samples WHERE vin = ? AND ("
+        "xguard IS NOT NULL OR trunk_power IS NOT NULL OR hvac IS NOT NULL "
+        "OR keep_warm IS NOT NULL)",
+        (vin,),
+    ).fetchone()
+    return None if row is None or row["ts"] is None else int(row["ts"])
+
+
 def delete_samples_before(conn: sqlite3.Connection, vin: str, cutoff: int) -> int:
     before = conn.total_changes
     conn.execute("DELETE FROM samples WHERE vin = ? AND ts < ?", (vin, cutoff))
+    return conn.total_changes - before
+
+
+#: Wake rows, in insert order. Kept beside SAMPLE_COLUMNS so the two readers
+#: of a frame stay consistent.
+WAKE_COLUMNS: tuple[str, ...] = (
+    "vin", "ts", "kind", "bytes", "soc", "mode", "source", "query_kind", "gap_s",
+)
+
+
+def insert_wakes(conn: sqlite3.Connection, rows: Iterable[dict[str, Any]]) -> int:
+    """Insert wake rows, ignoring a timestamp already held."""
+    values = [tuple(row.get(column) for column in WAKE_COLUMNS) for row in rows]
+    if not values:
+        return 0
+    before = conn.total_changes
+    conn.executemany(
+        f"INSERT OR IGNORE INTO wakes({', '.join(WAKE_COLUMNS)}) "
+        f"VALUES({', '.join('?' for _ in WAKE_COLUMNS)})",
+        values,
+    )
+    return conn.total_changes - before
+
+
+def wakes_between(
+    conn: sqlite3.Connection, vin: str, start: int, end: int
+) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT * FROM wakes WHERE vin = ? AND ts >= ? AND ts < ? ORDER BY ts",
+        (vin, start, end),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def wake_count(conn: sqlite3.Connection, vin: str) -> int:
+    row = conn.execute(
+        "SELECT COUNT(*) AS n FROM wakes WHERE vin = ?", (vin,)
+    ).fetchone()
+    return int(row["n"]) if row else 0
+
+
+def wake_tracking_since(conn: sqlite3.Connection, vin: str) -> int | None:
+    """When wake recording started for this store: first row, else install."""
+    oldest = oldest_wake(conn, vin)
+    if oldest is not None:
+        return oldest
+    raw = get_meta(conn, "wakes_since")
+    try:
+        return int(raw) if raw else None
+    except ValueError:
+        return None
+
+
+def oldest_wake(conn: sqlite3.Connection, vin: str) -> int | None:
+    row = conn.execute(
+        "SELECT MIN(ts) AS ts FROM wakes WHERE vin = ?", (vin,)
+    ).fetchone()
+    return None if row is None or row["ts"] is None else int(row["ts"])
+
+
+def delete_wakes_before(conn: sqlite3.Connection, vin: str, cutoff: int) -> int:
+    before = conn.total_changes
+    conn.execute("DELETE FROM wakes WHERE vin = ? AND ts < ?", (vin, cutoff))
     return conn.total_changes - before
 
 

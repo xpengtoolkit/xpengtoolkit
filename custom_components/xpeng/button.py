@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any, Final
 
 from homeassistant.components.button import ButtonEntity
@@ -260,3 +261,10 @@ class XPengCommandButton(XPengEntity, ButtonEntity):
             # did: the only trace was a warning in the log. Raise instead, so the
             # UI shows the failure and an automation trace records it.
             raise HomeAssistantError(COMMAND_NOT_SENT_MESSAGE)
+        if self._policy_action == ACTION_WAKE:
+            # Same bookkeeping the periodic force-upload does, so a wake that
+            # arrives seconds later is attributed to this press in the parked
+            # analysis instead of looking like the car waking on its own.
+            self.coordinator.set_poll_status(
+                last_query_at=time.time(), last_query_kind="force_upload"
+            )

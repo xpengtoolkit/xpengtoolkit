@@ -34,6 +34,38 @@ odometer, speed, position and heading, charger power, charging/plugged flags,
 gear, cabin temperature and the four tyre pressures. Trips, charges and day
 rollups are derived from those rows and rebuilt idempotently.
 
+## Parked drain
+
+The **Parked** tab shows what the car lost while it stood still, and what was
+running at the time. A park session is a run of parked, unplugged samples, and
+its drain is the charge at the end minus the start — priced at your configured
+rate. Alongside each session it records whether **X-Guard** was on, whether the
+**12 V socket** (trunk power) was on, whether **A/C or heating** ran, whether the
+battery was preheating, and how hot the cabin got.
+
+Sessions of four hours or more are compared by condition: the page shows the
+drain rate with X-Guard on against off, and the same for the socket, climate and
+a hot cabin, plus a small table of the X-Guard and 12 V socket combinations. The
+figures are an association, not proof — those things often run together — and
+the page says so.
+
+The page also counts **wake-ups**. A sleeping car answers a query with a tiny
+stub that carries nothing, so it is not data; a car that has woken sends a full
+state. A wake is recorded when a full state arrives after at least ten minutes
+without one — one event per wake, however long the car stays awake. Each wake is
+put down to this integration (a force-upload it sent) or to the car itself, so
+the "Wakes" figure also answers whether the integration is the thing waking it.
+
+Two limitations are stated in the panel:
+
+* Charge is reported in **whole percent**, so only long parks give a rate that
+  survives the rounding. A short session is listed but not compared.
+* A frame that does not report a signal is **unknown**, never "off", and a
+  session is compared only when the signal was reported for most of it and was
+  clearly on or clearly off throughout. Signals
+  are recorded from when you install this version; earlier sessions show drain
+  only.
+
 ## Backfill from a Data Act export
 
 The export is a ZIP requested at <https://www.xpeng.com/data-act/>. Request it

@@ -529,6 +529,9 @@ class TheWatchdogAnswerIsNotMarkedSpecial(unittest.TestCase):
             shapes,
             {
                 (
+                    "frame_bytes",
+                    "frame_kind",
+                    "frame_mode",
                     "has_door_data",
                     "has_fresh_energy_data",
                     "msg_content",

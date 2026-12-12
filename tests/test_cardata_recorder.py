@@ -15,6 +15,7 @@ import importlib.util
 import pathlib
 import sys
 import tempfile
+import time
 import types
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -63,14 +64,32 @@ class FakeCoordinator:
         self.data = {}
         self.last_data_timestamp = None
         self._listeners = []
+        # Frame facts, as the real coordinator stamps them in set_vehicle_data.
+        # ``kind=None`` means the push is a notification without a new frame
+        # (the REST fallback merge), which is what the other tests exercise.
+        self.frame_seq = 0
+        self.last_frame_at = None
+        self.last_frame_kind = None
+        self.last_frame_bytes = None
+        self.last_frame_mode = None
+        self.poll_status = {}
 
     def async_add_listener(self, callback):
         self._listeners.append(callback)
         return lambda: self._listeners.remove(callback)
 
-    def push(self, data, *, age_seconds=0):
+    def push(self, data, *, age_seconds=0, kind=None, at=None, frame_bytes=None,
+             mode=None, poll_status=None):
         self.data = data
         self.last_data_timestamp = datetime.now(timezone.utc) - timedelta(seconds=age_seconds)
+        if kind is not None:
+            self.frame_seq += 1
+            self.last_frame_at = time.time() if at is None else float(at)
+            self.last_frame_kind = kind
+            self.last_frame_bytes = frame_bytes
+            self.last_frame_mode = mode
+        if poll_status is not None:
+            self.poll_status = dict(poll_status)
         for callback in list(self._listeners):
             callback()
 
@@ -144,6 +163,40 @@ class RecorderTest(unittest.IsolatedAsyncioTestCase):
             vehicle = store.get_vehicle(conn, VIN)
         self.assertEqual(vehicle["name"], "G6")
         self.assertEqual(vehicle["capacity_kwh"], 87.5)
+
+    def _wakes(self):
+        with store.opened(self.path) as conn:
+            return store.wakes_between(conn, VIN, 0, 2**40)
+
+    async def test_a_full_state_after_a_quiet_gap_is_a_wake(self):
+        base = time.time()
+        self.coordinator.push(frame(soc=60), kind="partial", at=base)
+        self.coordinator.push(frame(soc=59), kind="full", at=base + 3600,
+                               frame_bytes=4909, mode=1)
+        await self.recorder.async_stop()
+        wakes = self._wakes()
+        self.assertEqual(len(wakes), 1)
+        self.assertEqual(wakes[0]["source"], "car")
+        self.assertEqual(wakes[0]["gap_s"], 3600)
+        self.assertEqual(wakes[0]["bytes"], 4909)
+
+    async def test_a_force_upload_just_before_the_wake_is_credited(self):
+        base = time.time()
+        self.coordinator.push(frame(soc=60), kind="partial", at=base)
+        self.coordinator.push(
+            frame(soc=59), kind="full", at=base + 3600,
+            poll_status={"last_query_kind": "force_upload",
+                         "last_query_at": int(base + 3600 - 30)},
+        )
+        await self.recorder.async_stop()
+        self.assertEqual(self._wakes()[0]["source"], "integration")
+
+    async def test_an_awake_car_that_keeps_talking_is_not_a_wake(self):
+        base = time.time()
+        self.coordinator.push(frame(soc=60), kind="full", at=base)
+        self.coordinator.push(frame(soc=59), kind="full", at=base + 120)
+        await self.recorder.async_stop()
+        self.assertEqual(self._wakes(), [])
 
     async def test_the_writer_flushes_what_is_still_queued(self):
         # No sleeping: the stop path must drain the queue itself.

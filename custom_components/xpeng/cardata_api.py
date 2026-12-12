@@ -20,7 +20,7 @@ from homeassistant.components.http import HomeAssistantView
 from homeassistant.core import HomeAssistant
 
 from . import cardata_analytics as analytics
-from . import cardata_store
+from . import cardata_derive, cardata_store
 from .const import (
     CONF_CARDATA_CURRENCY,
     CONF_CARDATA_ENABLED,
@@ -324,6 +324,46 @@ class CardataBatteryView(_CardataView):
                 }
         payload["archive_tyres"] = tyres
         return payload
+
+
+class CardataParkedView(_CardataView):
+    url = "/api/xpeng/cardata/parked"
+    name = "api:xpeng:cardata:parked"
+
+    async def get(self, request: web.Request) -> web.Response:
+        recorder = self._recorder(request)
+        days = _days(request, 90)
+        return web.json_response(await self._read(self._parked, recorder, days))
+
+    @staticmethod
+    def _parked(recorder, days: int) -> dict[str, Any]:
+        now = datetime.now(tz=recorder.tz)
+        first, last = analytics.day_range(now, recorder.tz, days)
+        start, end = analytics.epoch_bounds(first, last, recorder.tz)
+        with cardata_store.opened(recorder.store_path) as conn:
+            samples = cardata_store.samples_between(conn, recorder.vin, start, end)
+            last_sample = cardata_store.last_sample(conn, recorder.vin)
+            signals_since = cardata_store.signals_since(conn, recorder.vin)
+            wakes = cardata_store.wakes_between(conn, recorder.vin, start, end)
+            wakes_since = cardata_store.wake_tracking_since(conn, recorder.vin)
+        episodes = cardata_derive.segment_parked(
+            samples, capacity_kwh=recorder.capacity_kwh, wakes=wakes
+        )
+        return analytics.parked_drain(
+            vin=recorder.vin,
+            name=recorder.name,
+            usable_kwh=recorder.capacity_kwh,
+            episodes=episodes,
+            last_sample=last_sample,
+            rate=recorder.rate,
+            currency=recorder.currency,
+            first_day=first,
+            last_day=last,
+            signals_since=signals_since,
+            wakes_since=wakes_since,
+            now=now,
+            tz=recorder.tz,
+        )
 
 
 class CardataReportView(_CardataView):
@@ -633,6 +673,7 @@ VIEWS: tuple[type[_CardataView], ...] = (
     CardataTripsView,
     CardataChargingView,
     CardataBatteryView,
+    CardataParkedView,
     CardataReportView,
     CardataMetaView,
     CardataSettingsView,

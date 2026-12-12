@@ -46,7 +46,7 @@ class StoreTest(unittest.TestCase):
                     "SELECT name FROM sqlite_master WHERE type = 'table'"
                 )
             }
-        for table in ("samples", "trips", "trip_points", "charges", "charge_points", "daily", "vehicles", "meta"):
+        for table in ("samples", "wakes", "trips", "trip_points", "charges", "charge_points", "daily", "vehicles", "meta"):
             self.assertIn(table, names)
 
     def test_samples_are_deduplicated_on_vin_and_timestamp(self):
@@ -58,12 +58,95 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(len(held), 1)
         self.assertEqual(held[0]["soc"], 50.0, "the first row for an instant wins")
 
+    def test_wakes_round_trip_and_deduplicate(self):
+        row = {
+            "vin": VIN, "ts": 5000, "kind": "full", "bytes": 4909, "soc": 69.0,
+            "mode": 1, "source": "integration", "query_kind": "force_upload",
+            "gap_s": 8400,
+        }
+        with store.opened(self.path) as conn:
+            self.assertEqual(store.insert_wakes(conn, [row]), 1)
+            self.assertEqual(store.insert_wakes(conn, [dict(row, source="car")]), 0)
+            held = store.wakes_between(conn, VIN, 0, 6000)
+            self.assertEqual(store.wake_count(conn, VIN), 1)
+            self.assertEqual(store.oldest_wake(conn, VIN), 5000)
+        self.assertEqual(len(held), 1)
+        self.assertEqual(held[0]["source"], "integration", "the first row wins")
+        self.assertEqual(held[0]["gap_s"], 8400)
+
+    def test_wake_tracking_since_is_the_install_time_until_a_wake(self):
+        with store.opened(self.path) as conn:
+            since = store.wake_tracking_since(conn, VIN)
+            self.assertIsNotNone(since, "a fresh store dates its wake recording")
+            store.insert_wakes(conn, [{"vin": VIN, "ts": since + 100, "kind": "full"}])
+            self.assertEqual(store.wake_tracking_since(conn, VIN), since + 100)
+
+    def test_pruning_removes_old_wakes(self):
+        with store.opened(self.path) as conn:
+            store.insert_wakes(conn, [
+                {"vin": VIN, "ts": 1000, "kind": "full"},
+                {"vin": VIN, "ts": 9000, "kind": "full"},
+            ])
+            removed = store.delete_wakes_before(conn, VIN, 5000)
+            self.assertEqual(removed, 1)
+            self.assertEqual(store.wake_count(conn, VIN), 1)
+
     def test_samples_are_ordered_and_ranged(self):
         rows = [{"vin": VIN, "ts": ts, "soc": ts / 10, "source": "mqtt"} for ts in (300, 100, 200, 400)]
         with store.opened(self.path) as conn:
             store.insert_samples(conn, rows)
             held = store.samples_between(conn, VIN, 150, 350)
         self.assertEqual([row["ts"] for row in held], [200, 300])
+
+    def test_cause_signals_round_trip_and_since_is_the_first(self):
+        rows = [
+            {"vin": VIN, "ts": 1000, "soc": 50, "source": "mqtt"},
+            {"vin": VIN, "ts": 2000, "soc": 49, "xguard": 1, "trunk_power": 0,
+             "hvac": 1, "hvac_kind": "cool", "keep_warm": None, "source": "mqtt"},
+        ]
+        with store.opened(self.path) as conn:
+            store.insert_samples(conn, rows)
+            held = store.samples_between(conn, VIN, 0, 3000)
+            since = store.signals_since(conn, VIN)
+        self.assertIsNone(held[0]["xguard"], "an older frame reported nothing")
+        self.assertEqual(held[1]["xguard"], 1)
+        self.assertEqual(held[1]["hvac_kind"], "cool")
+        self.assertEqual(since, 2000)
+
+    def test_signals_since_is_none_when_nothing_was_reported(self):
+        with store.opened(self.path) as conn:
+            store.insert_samples(conn, [{"vin": VIN, "ts": 1000, "soc": 50}])
+            self.assertIsNone(store.signals_since(conn, VIN))
+
+    def test_a_schema_4_store_is_migrated_with_the_signal_columns(self):
+        conn = store.connect(self.path)
+        conn.executescript(
+            """
+            CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE samples(
+                vin TEXT NOT NULL, ts INTEGER NOT NULL, soc REAL, range_km REAL,
+                odometer_km REAL, speed_kmh REAL, power_kw REAL, lat REAL, lon REAL,
+                heading REAL, charging INTEGER, plugged INTEGER, shift TEXT,
+                cabin_c REAL, outside_c REAL, tyre_fl REAL, tyre_fr REAL,
+                tyre_rl REAL, tyre_rr REAL, source TEXT,
+                PRIMARY KEY (vin, ts)
+            ) WITHOUT ROWID;
+            INSERT INTO meta VALUES ('schema_version', '4');
+            INSERT INTO samples(vin, ts, soc) VALUES ('%s', 1000, 55);
+            """
+            % VIN
+        )
+        conn.commit()
+        conn.close()
+        with store.opened(self.path) as conn:
+            columns = {
+                row["name"] for row in conn.execute("PRAGMA table_info(samples)")
+            }
+            kept = store.samples_between(conn, VIN, 0, 2000)
+        for column in ("xguard", "trunk_power", "hvac", "hvac_kind", "keep_warm"):
+            self.assertIn(column, columns)
+        self.assertEqual(kept[0]["soc"], 55.0, "existing rows survive the migration")
+        self.assertIsNone(kept[0]["xguard"], "the new columns start unknown")
 
     def test_replacing_trips_removes_the_old_window_only(self):
         def trip(ts: int) -> dict:

@@ -27,7 +27,11 @@ A row also carries any activity change (plugged in, started charging, started
 driving), a state-of-charge step of 1 % or more, and an odometer step of 1 km or
 more. The fields are the ones the car reports: state of charge, range, odometer,
 speed, position, heading, charger power, charging/plugged flags, gear, cabin
-temperature and the four tyre pressures.
+temperature and the four tyre pressures. Four parked-drain causes are recorded
+with every row too: **X-Guard**, the **12 V socket** (trunk power), climate
+(A/C, heating, a heated seat or steering wheel) and **battery preheating**. Each
+is tri-state — on, off, or "the frame did not say" — and silence is never read as
+off.
 
 Rows are written by one background thread from a bounded queue; a slow disk drops
 and counts frames rather than growing a backlog or blocking Home Assistant.
@@ -47,6 +51,49 @@ segmentation fix repairs history instead of needing a migration.
   peak it is marked DC.
 * **Days** are the household's local days (`hass.config.time_zone`), never UTC: a
   07:00 Sydney commute must not land on the previous day's chart.
+
+## Parked drain
+
+The **Parked** tab answers "what is draining the car while it stands?". A park
+session is a run of parked, unplugged samples; its drain is the state of charge
+at the end minus the start, priced at the configured energy rate. Sessions of
+four hours or more are also compared by what was running during them — X-Guard
+on against off, the 12 V socket, climate, battery preheating, and a cabin at
+40 °C or more — and a pair table shows the two the owner leaves on most.
+
+Three rules keep the reading honest:
+
+* **Charge is reported in whole percent.** A 15-minute interval that crosses a
+  1 % boundary reads as 4 %/h and one that does not reads as zero, so only long
+  parks are used for rates; a short session is listed but not compared.
+* **A missing signal is not an "off".** Exposure is counted only over intervals
+  that reported the flag, and a session joins a comparison only when the flag
+  was reported for at least half of it and was clearly on or clearly off for
+  that time; a comparison with too little time on either side says "not enough
+  data" instead of inventing a cause.
+* **An implausible step is shown but excluded.** A parked G6 loses at most about
+  2 %/h even with X-Guard recording, so a faster drop means a drive the push
+  stream never described; the session is listed as "likely a drive" and left out
+  of the totals.
+
+The comparison is an association, not proof: X-Guard, the socket and the climate
+often run together, and nobody switches them at random. The page says so.
+
+**Signals start when this version does.** A store written before schema 5 has no
+cause columns; those sessions show drain only, and the tab says from when the
+signals are recorded.
+
+**Wakes are counted from the frame stream, not from the samples.** A sleeping car
+answers a query with a ~248-byte stub and the MQTT client drops it, so it never
+becomes a row; a car that has woken sends a 4.9 KB full state. A wake is recorded
+when a full state follows at least ten minutes without one (schema 6,
+`wakes`), which is the car booting its telemetry after being asleep — partial
+frames are the chatter of a car that is already awake and are not counted. Each
+wake is attributed either to this integration (a force-upload sent within the
+previous five minutes, from the watchdog, a button, or the active cadence) or to
+the car itself; the tab shows the count, the per-day rate and how many were
+self-inflicted. `drain_kwh_per_wake` is an average over the session, not a
+measurement of what one wake costs.
 
 ## What is estimated, and what is not
 

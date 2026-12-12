@@ -2085,6 +2085,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 await hass.async_add_executor_job(
                     mqtt_client.send_command, vin, 19, {"cmd_type": 2}, 2
                 )
+                # Published like the periodic force-upload, so the parked-drain
+                # log can attribute the wake this may cause to the integration
+                # rather than to the car.
+                coordinator.set_poll_status(
+                    last_query_at=now_ts, last_query_kind="force_upload"
+                )
             else:
                 # Escalation exists to wake a sleeping car. With waking
                 # switched off, the passive query is the most this may do - it
