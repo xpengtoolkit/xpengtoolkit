@@ -35,8 +35,17 @@ def _module_url() -> str:
 
 
 async def async_register_panel(hass: HomeAssistant) -> None:
-    """Serve the bundle and add the sidebar entry once per process."""
-    if hass.data.get(_DATA_KEY):
+    """Serve the bundle and add the sidebar entry.
+
+    Re-entrant on purpose. ``async_unload_entry`` removes the panel on a reload
+    as well as on a deletion (it cannot tell them apart), and a reload is
+    followed by setup again - so "register once per process" left the sidebar
+    entry gone until the next Home Assistant restart (issue #46, 2026-12-13).
+    The guard is the ``panel_registered`` flag, not the presence of the state
+    dict, which deliberately survives an unload so the static paths are not
+    registered twice.
+    """
+    if (hass.data.get(_DATA_KEY) or {}).get("panel_registered"):
         return
     if not JS_PATH.is_file():
         _LOGGER.error("XPENG Data panel bundle missing at %s", JS_PATH)
