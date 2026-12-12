@@ -33,6 +33,13 @@ from .const import (
     CONF_CAPTURE_ENABLED,
     CONF_CAPTURE_PATH,
     CONF_CAPTURE_TOPICS,
+    CONF_CARDATA_CURRENCY,
+    CONF_CARDATA_ENABLED,
+    CONF_CARDATA_RATE,
+    CONF_CARDATA_RETENTION_DAYS,
+    DEFAULT_CARDATA_CURRENCY,
+    DEFAULT_CARDATA_ENABLED,
+    DEFAULT_CARDATA_RETENTION_DAYS,
     CONF_CERT_DIR,
     CONF_CLIENT_ID,
     CONF_CONFIGURED_DEVICE_ID,
@@ -2230,6 +2237,62 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     auto_refresh = (
         f"API (every {mqtt_refresh_interval}s)" if api_available else "disabled"
     )
+    # 10. The local XPENG Data recorder and its sidebar panel. Deliberately
+    # last and deliberately guarded: this is a view over data the car already
+    # sent, and a failure here - a read-only /config, a broken SQLite file -
+    # must never cost the owner their entities or their charging automations.
+    if entry.options.get(CONF_CARDATA_ENABLED, DEFAULT_CARDATA_ENABLED):
+        try:
+            import os as _os
+            from zoneinfo import ZoneInfo
+
+            from .cardata_api import async_register_views
+            from .cardata_panel import async_register_panel
+            from .cardata_recorder import CardataRecorder
+
+            try:
+                tz = ZoneInfo(hass.config.time_zone)
+            except Exception:  # noqa: BLE001 - an odd zone must not disable it
+                tz = timezone.utc
+            raw_rate = entry.options.get(CONF_CARDATA_RATE)
+            try:
+                rate = float(raw_rate) if raw_rate not in (None, "") else None
+            except (TypeError, ValueError):
+                rate = None
+            try:
+                retention = int(
+                    entry.options.get(
+                        CONF_CARDATA_RETENTION_DAYS, DEFAULT_CARDATA_RETENTION_DAYS
+                    )
+                )
+            except (TypeError, ValueError):
+                retention = DEFAULT_CARDATA_RETENTION_DAYS
+            store_path = _os.path.join(
+                hass.config.config_dir, "xpeng-cardata", f"{vin}.db"
+            )
+            recorder = CardataRecorder(
+                hass=hass,
+                vin=vin,
+                coordinator=coordinator,
+                store_path=store_path,
+                capacity_kwh=coordinator.usable_battery_kwh,
+                timezone_obj=tz,
+                rate=rate,
+                currency=str(
+                    entry.options.get(CONF_CARDATA_CURRENCY)
+                    or getattr(hass.config, "currency", None)
+                    or DEFAULT_CARDATA_CURRENCY
+                ),
+                retention_days=retention,
+                name=entry.title,
+            )
+            await recorder.async_start()
+            hass.data[DOMAIN][entry.entry_id]["cardata"] = recorder
+            async_register_views(hass)
+            await async_register_panel(hass)
+        except Exception:  # noqa: BLE001 - optional UI must not block the car
+            _LOGGER.exception("XPENG Data recording could not start")
+
     _LOGGER.info(
         "XPENG integration ready: VIN=%s interval=%ds parked=%ds auto_refresh=%s rest_poll=%s",
         vin, scan_interval, parked_scan_interval, auto_refresh,
@@ -2919,6 +2982,14 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # cheap and this is the one that runs on the ordinary reload path.
         data = (hass.data.get(DOMAIN) or {}).pop(entry.entry_id, None)
         if data:
+            cardata = data.get("cardata")
+            if cardata is not None:
+                try:
+                    await cardata.async_stop()
+                except Exception:  # noqa: BLE001 - unload must not fail on this
+                    _LOGGER.warning(
+                        "Stopping the XPENG Data recorder failed", exc_info=True
+                    )
             # Client first. Cancelling timers cannot be allowed to fail loudly
             # enough to skip it, so they come after and are individually guarded.
             client = data.get("mqtt_client")

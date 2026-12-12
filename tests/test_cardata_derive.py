@@ -1,0 +1,295 @@
+#!/usr/bin/env python3
+"""Turns real telemetry shapes into samples, trips, charges and days.
+
+    python3 tests/test_cardata_derive.py
+
+The fixtures are shaped like the two payloads the integration actually sees:
+the MQTT ``msg_content`` snapshot (nested ``instant``/``interval``) and the REST
+widget (same sections at the top level). Every rule asserted here is one the UI
+depends on, not an implementation detail.
+"""
+from __future__ import annotations
+
+import importlib.util
+import pathlib
+import sys
+import unittest
+from datetime import timezone, timedelta
+from zoneinfo import ZoneInfo
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import _component  # noqa: E402
+
+PKG = _component.component_dir()
+
+
+def _load(name: str, path: pathlib.Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+derive = _load("xpengtest.cardata_derive", PKG / "cardata_derive.py")
+
+VIN = "L1NNSGHA0SB000000"
+
+
+def mqtt_frame(
+    *,
+    soc=64,
+    odometer=12000.0,
+    speed=0.0,
+    power=0.0,
+    lat=None,
+    lon=None,
+    charging_state=0,
+    shift=3,
+    mode=0,
+):
+    return {
+        "vin": VIN,
+        "msg_content": {
+            "instant": {
+                "charge": {
+                    "battery_soc": soc,
+                    "charging_state": charging_state,
+                    "charge_gun_status": 0,
+                },
+                "drive": {"shift_state": shift},
+                "odometer": {
+                    "total_mileage": odometer,
+                    "avalible_driving_distance": 300.0,
+                },
+                "ext": {"vehicleMode": mode},
+                "hvac": {"hvac_inner_temp_float": 22.5},
+                "tpms": {
+                    "tpms_pressure_fl": 250.0,
+                    "tpms_pressure_fr": 251.0,
+                    "tpms_pressure_rl": 252.0,
+                    "tpms_pressure_rr": 253.0,
+                },
+            },
+            "interval": {
+                "drive": {"speed": speed, "latitude": lat, "longitude": lon, "angle": 90.0},
+                "charge": {"power": power},
+            },
+        },
+    }
+
+
+class NormalizeTest(unittest.TestCase):
+    def test_mqtt_snapshot_maps_every_recorded_field(self):
+        row = derive.normalize_sample(
+            mqtt_frame(soc=64, odometer=12000.5, speed=48.0, lat=-33.8, lon=151.2),
+            vin=VIN, ts=1000, source="mqtt",
+        )
+        self.assertEqual(row["soc"], 64)
+        self.assertEqual(row["odometer_km"], 12000.5)
+        self.assertEqual(row["speed_kmh"], 48.0)
+        self.assertEqual((row["lat"], row["lon"]), (-33.8, 151.2))
+        self.assertEqual(row["shift"], "P")
+        self.assertEqual(row["cabin_c"], 22.5)
+        self.assertEqual(row["tyre_fl"], 250.0)
+        self.assertEqual(row["source"], "mqtt")
+        self.assertFalse(row["charging"])
+
+    def test_rest_widget_shape_is_understood_without_instant(self):
+        widget = {
+            "charge": {"battery_soc": 71, "slow_charge_port_status": 2},
+            "odometer": {"total_mileage": 67237, "avalible_driving_distance": 374},
+            "ext": {"vehicleMode": 0},
+        }
+        row = derive.normalize_sample(widget, vin=VIN, ts=2000, source="rest")
+        self.assertEqual(row["soc"], 71)
+        self.assertEqual(row["odometer_km"], 67237)
+        self.assertEqual(row["range_km"], 374)
+        self.assertTrue(row["plugged"])
+        self.assertIsNone(row["speed_kmh"], "the widget carries no speed")
+
+    def test_charging_is_the_state_code_or_real_power(self):
+        self.assertTrue(derive.normalize_sample(
+            mqtt_frame(charging_state=2), vin=VIN, ts=1)["charging"])
+        self.assertTrue(derive.normalize_sample(
+            mqtt_frame(power=7.4), vin=VIN, ts=1)["charging"])
+        self.assertFalse(derive.normalize_sample(
+            mqtt_frame(charging_state=1, power=0.0), vin=VIN, ts=1)["charging"])
+
+    def test_sentinels_and_impossible_values_become_none(self):
+        row = derive.normalize_sample(
+            mqtt_frame(soc=255, speed=255.0, odometer=None), vin=VIN, ts=1)
+        self.assertIsNone(row["soc"])
+        self.assertIsNone(row["speed_kmh"])
+
+    def test_null_island_is_not_a_position(self):
+        row = derive.normalize_sample(mqtt_frame(lat=0, lon=0), vin=VIN, ts=1)
+        self.assertIsNone(row["lat"])
+        self.assertIsNone(row["lon"])
+
+    def test_a_frame_with_no_readings_is_not_a_sample(self):
+        empty = {"msg_content": {"instant": {}, "interval": {}}}
+        self.assertIsNone(derive.normalize_sample(empty, vin=VIN, ts=1))
+
+    def test_vehicle_mode_is_the_shift_fallback(self):
+        row = derive.normalize_sample(
+            mqtt_frame(shift=99, mode=2), vin=VIN, ts=1)
+        self.assertEqual(row["shift"], "D")
+
+
+class ThrottleTest(unittest.TestCase):
+    def _sample(self, ts, **kwargs):
+        return derive.normalize_sample(mqtt_frame(**kwargs), vin=VIN, ts=ts)
+
+    def test_first_sample_always_stored(self):
+        self.assertTrue(derive.should_store(None, self._sample(100), None))
+
+    def test_parked_rows_are_spaced_fifteen_minutes(self):
+        previous = self._sample(100)
+        self.assertFalse(derive.should_store(previous, self._sample(200), 100))
+        self.assertTrue(derive.should_store(previous, self._sample(1000), 100))
+
+    def test_charging_rows_are_one_per_minute(self):
+        previous = self._sample(100, charging_state=2, power=7.0)
+        current = self._sample(130, charging_state=2, power=7.0)
+        self.assertFalse(derive.should_store(previous, current, 100))
+        self.assertTrue(derive.should_store(previous, self._sample(160, charging_state=2, power=7.0), 100))
+
+    def test_activity_change_is_always_stored(self):
+        parked = self._sample(100)
+        charging = self._sample(105, charging_state=2, power=7.0)
+        self.assertTrue(derive.should_store(parked, charging, 100))
+
+    def test_a_soc_step_is_stored_even_when_parked(self):
+        previous = self._sample(100, soc=50)
+        self.assertTrue(derive.should_store(previous, self._sample(200, soc=52), 100))
+
+    def test_driving_rows_are_thirty_seconds_apart(self):
+        previous = self._sample(100, speed=50.0, shift=1)
+        self.assertFalse(derive.should_store(previous, self._sample(110, speed=50.0, shift=1), 100))
+        self.assertTrue(derive.should_store(previous, self._sample(140, speed=50.0, shift=1), 100))
+
+
+def moving(ts, *, odo, soc, speed=45.0, lat=-33.8, lon=151.2):
+    return {
+        "vin": VIN, "ts": ts, "soc": soc, "range_km": None, "odometer_km": odo,
+        "speed_kmh": speed, "power_kw": 0.0, "lat": lat, "lon": lon,
+        "heading": None, "charging": 0, "plugged": 0, "shift": "D",
+        "cabin_c": None, "outside_c": None, "tyre_fl": None, "tyre_fr": None,
+        "tyre_rl": None, "tyre_rr": None, "source": "mqtt",
+    }
+
+
+def parked(ts, *, odo, soc):
+    return dict(moving(ts, odo=odo, soc=soc, speed=0.0), shift="P")
+
+
+def charging(ts, *, soc, power, odo=12000.0):
+    return dict(parked(ts, odo=odo, soc=soc), charging=1, power_kw=power, plugged=1)
+
+
+class TripTest(unittest.TestCase):
+    def test_a_drive_becomes_one_trip_with_odometer_distance(self):
+        rows = [moving(0, odo=100.0, soc=80), moving(300, odo=103.0, soc=79),
+                moving(600, odo=106.0, soc=78)]
+        trips, tracks = derive.segment_trips(rows, capacity_kwh=80.0)
+        self.assertEqual(len(trips), 1)
+        trip = trips[0]
+        self.assertEqual(trip["distance_km"], 6.0)
+        self.assertEqual(trip["duration_s"], 600)
+        self.assertEqual(trip["soc_start"], 80)
+        self.assertEqual(trip["soc_end"], 78)
+        self.assertAlmostEqual(trip["energy_kwh"], 1.6)
+        self.assertEqual(len(tracks[trip["id"]]), 3)
+        self.assertTrue(trip["id"].endswith(":0"))
+
+    def test_a_red_light_does_not_split_the_drive(self):
+        rows = [moving(0, odo=100.0, soc=80), moving(300, odo=103.0, soc=79),
+                parked(320, odo=103.0, soc=79), moving(500, odo=106.0, soc=78),
+                moving(800, odo=109.0, soc=77)]
+        trips, _ = derive.segment_trips(rows, capacity_kwh=80.0)
+        self.assertEqual(len(trips), 1)
+        self.assertEqual(trips[0]["distance_km"], 9.0)
+
+    def test_a_long_gap_splits_two_drives(self):
+        rows = [moving(0, odo=100.0, soc=80), moving(300, odo=103.0, soc=79),
+                moving(2000, odo=120.0, soc=75), moving(2300, odo=123.0, soc=74)]
+        trips, _ = derive.segment_trips(rows, capacity_kwh=80.0)
+        self.assertEqual(len(trips), 2)
+        self.assertEqual([trip["distance_km"] for trip in trips], [3.0, 3.0])
+
+    def test_a_blip_is_not_a_trip(self):
+        rows = [moving(0, odo=100.0, soc=80), moving(60, odo=100.1, soc=80)]
+        trips, _ = derive.segment_trips(rows, capacity_kwh=80.0)
+        self.assertEqual(trips, [])
+
+    def test_without_odometer_distance_falls_back_to_speed(self):
+        rows = [dict(moving(ts, odo=None, soc=80 - ts / 600, speed=50.0))
+                for ts in range(0, 3601, 600)]
+        trips, _ = derive.segment_trips(rows, capacity_kwh=80.0)
+        self.assertEqual(len(trips), 1)
+        self.assertAlmostEqual(trips[0]["distance_km"], 50.0, places=3)
+
+
+class ChargeTest(unittest.TestCase):
+    def test_a_charge_uses_the_soc_estimate_and_flags_dc(self):
+        rows = [charging(0, soc=40, power=25.0), charging(600, soc=50, power=24.0),
+                charging(1200, soc=60, power=22.0), charging(1800, soc=80, power=20.0)]
+        charges, curves = derive.segment_charges(rows, capacity_kwh=80.0)
+        self.assertEqual(len(charges), 1)
+        charge = charges[0]
+        self.assertAlmostEqual(charge["energy_kwh"], 32.0)
+        self.assertEqual(charge["soc_start"], 40)
+        self.assertEqual(charge["soc_end"], 80)
+        self.assertEqual(charge["is_dc"], 1)
+        self.assertEqual(len(curves[charge["id"]]), 4)
+
+    def test_an_ac_charge_is_not_dc(self):
+        rows = [charging(0, soc=50, power=7.0), charging(600, soc=55, power=7.0),
+                charging(1200, soc=60, power=7.0)]
+        charges, _ = derive.segment_charges(rows, capacity_kwh=80.0)
+        self.assertEqual(charges[0]["is_dc"], 0)
+
+    def test_a_charge_without_power_is_estimated(self):
+        rows = [charging(0, soc=50, power=None), charging(600, soc=55, power=None),
+                charging(1200, soc=60, power=None)]
+        charges, _ = derive.segment_charges(rows, capacity_kwh=80.0)
+        self.assertEqual(charges[0]["estimated"], 1)
+
+    def test_two_charges_on_either_side_of_a_day_are_separate(self):
+        rows = [charging(0, soc=40, power=7.0), charging(600, soc=50, power=7.0),
+                charging(20000, soc=30, power=7.0), charging(20600, soc=40, power=7.0)]
+        charges, _ = derive.segment_charges(rows, capacity_kwh=80.0)
+        self.assertEqual(len(charges), 2)
+
+    def test_a_trickle_is_not_a_session(self):
+        rows = [charging(0, soc=50, power=7.0), charging(60, soc=50.1, power=7.0)]
+        charges, _ = derive.segment_charges(rows, capacity_kwh=80.0)
+        self.assertEqual(charges, [])
+
+
+class DailyTest(unittest.TestCase):
+    def test_days_are_local_not_utc(self):
+        sydney = ZoneInfo("Australia/Sydney")
+        # 2026-12-11T20:00Z is 07:00 on the 12th in Sydney.
+        ts = 1797115200  # 2026-12-12T09:00Z? recomputed below
+        ts = int(__import__("datetime").datetime(2026, 12, 11, 20, 0, tzinfo=timezone.utc).timestamp())
+        trips = [{"started_at": ts, "distance_km": 12.0, "energy_kwh": 2.4}]
+        rows = derive.daily_rows(trips, [], vin=VIN, tz=sydney)
+        self.assertEqual(rows[0]["day"], "2026-12-12")
+        self.assertEqual(rows[0]["distance_km"], 12.0)
+
+    def test_a_day_with_both_a_trip_and_a_charge_has_one_row(self):
+        utc = timezone.utc
+        day = int(__import__("datetime").datetime(2026, 12, 12, 10, 0, tzinfo=utc).timestamp())
+        trips = [{"started_at": day, "distance_km": 5.0, "energy_kwh": 1.0}]
+        charges = [{"started_at": day, "energy_kwh": 20.0}]
+        rows = derive.daily_rows(trips, charges, vin=VIN, tz=utc)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["charge_kwh"], 20.0)
+        self.assertEqual(rows[0]["trips"], 1)
+        self.assertEqual(rows[0]["charges"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

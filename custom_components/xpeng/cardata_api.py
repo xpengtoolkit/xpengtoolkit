@@ -1,0 +1,432 @@
+"""HTTP views behind the XPENG Data panel.
+
+Each view is a thin reader: resolve this entry's recorder, read its SQLite file
+on the executor, and hand the rows to ``cardata_analytics``. No arithmetic and
+no caching here, so what the panel shows is exactly what the store holds.
+
+All views require a Home Assistant session (``requires_auth``); there is no
+token of their own to leak, and the frontend calls them with the session it
+already has.
+"""
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timezone
+from typing import Any
+
+from aiohttp import web
+from homeassistant.components.http import HomeAssistantView
+from homeassistant.core import HomeAssistant
+
+from . import cardata_analytics as analytics
+from . import cardata_store
+from .const import (
+    CONF_CARDATA_CURRENCY,
+    CONF_CARDATA_ENABLED,
+    CONF_CARDATA_RATE,
+    CONF_CARDATA_RETENTION_DAYS,
+    DOMAIN,
+)
+
+_LOGGER = logging.getLogger(__name__)
+
+DATA_KEY = "cardata"
+MAX_DAYS = 3650
+
+
+def recorder_for(hass: HomeAssistant) -> Any | None:
+    """The first enabled recorder, or None.
+
+    One integration entry is the normal case; a second car has its own entry and
+    the panel asks for the first. The API is intentionally single-vehicle until
+    the panel has a vehicle switch, rather than pretending to aggregate two
+    cars into numbers that describe neither.
+    """
+    for data in (hass.data.get(DOMAIN) or {}).values():
+        if isinstance(data, dict) and data.get(DATA_KEY) is not None:
+            return data[DATA_KEY]
+    return None
+
+
+def _days(request: web.Request, default: int = 30) -> int:
+    try:
+        value = int(request.query.get("days", default))
+    except (TypeError, ValueError):
+        value = default
+    return max(1, min(value, MAX_DAYS))
+
+
+class _CardataView(HomeAssistantView):
+    requires_auth = True
+
+    def __init__(self, hass: HomeAssistant) -> None:
+        self.hass = hass
+
+    def _recorder(self, request: web.Request):
+        recorder = recorder_for(self.hass)
+        if recorder is None:
+            raise web.HTTPServiceUnavailable(reason="Local recording is not enabled")
+        return recorder
+
+    async def _read(self, fn, *args):
+        return await self.hass.async_add_executor_job(fn, *args)
+
+    def _range(self, recorder, days: int) -> tuple[str, str, str, str]:
+        now = datetime.now(tz=recorder.tz)
+        first, last = analytics.day_range(now, recorder.tz, days)
+        return first, last, *analytics.epoch_bounds(first, last, recorder.tz)
+
+
+class CardataOverviewView(_CardataView):
+    url = "/api/xpeng/cardata/overview"
+    name = "api:xpeng:cardata:overview"
+
+    async def get(self, request: web.Request) -> web.Response:
+        recorder = self._recorder(request)
+        days = _days(request, 30)
+        payload = await self._read(self._overview, recorder, days)
+        return web.json_response(payload)
+
+    @staticmethod
+    def _overview(recorder, days: int) -> dict[str, Any]:
+        first, last, start, end = CardataOverviewView._bounds(recorder, days)
+        with cardata_store.opened(recorder.store_path) as conn:
+            daily = cardata_store.daily_between(conn, recorder.vin, first, last)
+            trips = cardata_store.trips_between(conn, recorder.vin, start, end)
+            charges = cardata_store.charges_between(conn, recorder.vin, start, end)
+            totals = cardata_store.totals(conn, recorder.vin)
+            last_sample = cardata_store.last_sample(conn, recorder.vin)
+        return analytics.overview(
+            vin=recorder.vin,
+            name=recorder.name,
+            daily=daily,
+            trips=trips,
+            charges=charges,
+            totals=totals,
+            rate=recorder.rate,
+            currency=recorder.currency,
+            first_day=first,
+            last_day=last,
+            usable_kwh=recorder.capacity_kwh,
+            last_sample=last_sample,
+            now=datetime.now(tz=recorder.tz),
+            tz=recorder.tz,
+        )
+
+    @staticmethod
+    def _bounds(recorder, days: int):
+        now = datetime.now(tz=recorder.tz)
+        first, last = analytics.day_range(now, recorder.tz, days)
+        start, end = analytics.epoch_bounds(first, last, recorder.tz)
+        return first, last, start, end
+
+
+class CardataTripsView(_CardataView):
+    url = "/api/xpeng/cardata/trips"
+    name = "api:xpeng:cardata:trips"
+
+    async def get(self, request: web.Request) -> web.Response:
+        recorder = self._recorder(request)
+        trip_id = request.query.get("id", "").strip()
+        days = _days(request, 90)
+        if trip_id:
+            payload = await self._read(self._detail, recorder, trip_id)
+            if payload is None:
+                raise web.HTTPNotFound(reason="Unknown trip")
+            return web.json_response(payload)
+        payload = await self._read(self._list, recorder, days)
+        return web.json_response(payload)
+
+    @staticmethod
+    def _window(recorder, days: int):
+        now = datetime.now(tz=recorder.tz)
+        first, last = analytics.day_range(now, recorder.tz, days)
+        return first, last, *analytics.epoch_bounds(first, last, recorder.tz)
+
+    @classmethod
+    def _list(cls, recorder, days: int) -> dict[str, Any]:
+        first, last, start, end = cls._window(recorder, days)
+        with cardata_store.opened(recorder.store_path) as conn:
+            trips = cardata_store.trips_between(conn, recorder.vin, start, end)
+        cards = [analytics.trip_card(trip) for trip in trips]
+        distance = sum(card["distance_km"] for card in cards if card["distance_km"])
+        energy = sum(card["energy_kwh"] for card in cards if card["energy_kwh"] is not None)
+        return {
+            "period": {"from": first, "to": last, "days": days},
+            "trips": cards,
+            "totals": {
+                "trips": len(cards),
+                "distance_km": round(distance, 1),
+                "energy_kwh": round(energy, 2),
+                "consumption_kwh_100km": analytics.consumption(trips),
+            },
+            "currency": recorder.currency,
+        }
+
+    @staticmethod
+    def _detail(recorder, trip_id: str) -> dict[str, Any] | None:
+        with cardata_store.opened(recorder.store_path) as conn:
+            trip = cardata_store.trip(conn, recorder.vin, trip_id)
+            if trip is None:
+                return None
+            points = cardata_store.trip_points(conn, trip_id)
+        card = analytics.trip_card(trip)
+        card["track"] = [
+            {
+                "ts": point["ts"],
+                "lat": point["lat"],
+                "lon": point["lon"],
+                "speed_kmh": point["speed_kmh"],
+                "soc": point["soc"],
+            }
+            for point in points
+            if point["lat"] is not None and point["lon"] is not None
+        ]
+        card["track_complete"] = bool(card["track"])
+        return card
+
+
+class CardataChargingView(_CardataView):
+    url = "/api/xpeng/cardata/charging"
+    name = "api:xpeng:cardata:charging"
+
+    async def get(self, request: web.Request) -> web.Response:
+        recorder = self._recorder(request)
+        charge_id = request.query.get("id", "").strip()
+        days = _days(request, 90)
+        if charge_id:
+            payload = await self._read(self._detail, recorder, charge_id)
+            if payload is None:
+                raise web.HTTPNotFound(reason="Unknown charge")
+            return web.json_response(payload)
+        return web.json_response(await self._read(self._list, recorder, days))
+
+    @staticmethod
+    def _window(recorder, days: int):
+        now = datetime.now(tz=recorder.tz)
+        first, last = analytics.day_range(now, recorder.tz, days)
+        return first, last, *analytics.epoch_bounds(first, last, recorder.tz)
+
+    @classmethod
+    def _list(cls, recorder, days: int) -> dict[str, Any]:
+        first, last, start, end = cls._window(recorder, days)
+        with cardata_store.opened(recorder.store_path) as conn:
+            charges = cardata_store.charges_between(conn, recorder.vin, start, end)
+        cards = [analytics.charge_card(charge, recorder.rate, recorder.currency) for charge in charges]
+        energy = sum(card["energy_kwh"] for card in cards)
+        ac = sum(1 for card in cards if not card["is_dc"])
+        return {
+            "period": {"from": first, "to": last, "days": days},
+            "charges": cards,
+            "totals": {
+                "charges": len(cards),
+                "ac": ac,
+                "dc": len(cards) - ac,
+                "energy_kwh": round(energy, 2),
+                "cost": analytics.cost_of(charges, recorder.rate),
+            },
+            "currency": recorder.currency,
+            "rate": recorder.rate,
+        }
+
+    @staticmethod
+    def _detail(recorder, charge_id: str) -> dict[str, Any] | None:
+        with cardata_store.opened(recorder.store_path) as conn:
+            charge = cardata_store.charge(conn, recorder.vin, charge_id)
+            if charge is None:
+                return None
+            points = cardata_store.charge_points(conn, charge_id)
+        card = analytics.charge_card(charge, recorder.rate, recorder.currency)
+        card["curve"] = [
+            {"ts": point["ts"], "power_kw": point["power_kw"], "soc": point["soc"]}
+            for point in points
+        ]
+        return card
+
+
+class CardataBatteryView(_CardataView):
+    url = "/api/xpeng/cardata/battery"
+    name = "api:xpeng:cardata:battery"
+
+    async def get(self, request: web.Request) -> web.Response:
+        recorder = self._recorder(request)
+        days = _days(request, 90)
+        return web.json_response(await self._read(self._battery, recorder, days))
+
+    @staticmethod
+    def _battery(recorder, days: int) -> dict[str, Any]:
+        now = datetime.now(tz=recorder.tz)
+        first, last = analytics.day_range(now, recorder.tz, days)
+        start, end = analytics.epoch_bounds(first, last, recorder.tz)
+        with cardata_store.opened(recorder.store_path) as conn:
+            daily = cardata_store.daily_between(conn, recorder.vin, first, last)
+            charges = cardata_store.charges_between(conn, recorder.vin, start, end)
+            last_sample = cardata_store.last_sample(conn, recorder.vin)
+        payload = analytics.battery_health(
+            daily=daily,
+            charges=charges,
+            live=analytics.live_state(last_sample),
+            usable_kwh=recorder.capacity_kwh,
+            first_day=first,
+            last_day=last,
+        )
+        payload["charges_recent"] = [
+            analytics.charge_card(charge, recorder.rate, recorder.currency)
+            for charge in charges[:10]
+        ]
+        return payload
+
+
+class CardataReportView(_CardataView):
+    url = "/api/xpeng/cardata/report"
+    name = "api:xpeng:cardata:report"
+
+    async def get(self, request: web.Request) -> web.Response:
+        recorder = self._recorder(request)
+        days = _days(request, 365)
+        return web.json_response(await self._read(self._report, recorder, days))
+
+    @staticmethod
+    def _report(recorder, days: int) -> dict[str, Any]:
+        now = datetime.now(tz=recorder.tz)
+        first, last = analytics.day_range(now, recorder.tz, days)
+        start, end = analytics.epoch_bounds(first, last, recorder.tz)
+        with cardata_store.opened(recorder.store_path) as conn:
+            daily = cardata_store.daily_between(conn, recorder.vin, first, last)
+            trips = cardata_store.trips_between(conn, recorder.vin, start, end)
+            charges = cardata_store.charges_between(conn, recorder.vin, start, end)
+            totals = cardata_store.totals(conn, recorder.vin)
+        report = analytics.monthly_report(
+            daily=daily, trips=trips, charges=charges,
+            rate=recorder.rate, currency=recorder.currency,
+        )
+        report["period"] = {"from": first, "to": last, "days": days}
+        report["lifetime"] = totals
+        report["vehicle"] = {"vin": recorder.vin, "name": recorder.name}
+        return report
+
+
+class CardataMetaView(_CardataView):
+    url = "/api/xpeng/cardata/meta"
+    name = "api:xpeng:cardata:meta"
+
+    async def get(self, request: web.Request) -> web.Response:
+        recorder = recorder_for(self.hass)
+        if recorder is None:
+            return web.json_response({"enabled": False})
+        stats = await self._read(self._stats, recorder)
+        version = None
+        try:
+            from homeassistant.loader import async_get_integration
+
+            integration = await async_get_integration(self.hass, DOMAIN)
+            version = integration.version
+        except Exception:  # noqa: BLE001 - a missing version is cosmetic
+            version = None
+        return web.json_response({
+            "enabled": True,
+            "version": version,
+            "vehicle": {
+                "vin": recorder.vin,
+                "name": recorder.name,
+                "model": recorder.model,
+                "capacity_kwh": recorder.capacity_kwh,
+            },
+            "rate": recorder.rate,
+            "currency": recorder.currency,
+            "retention_days": recorder.retention_days,
+            "recorder": stats,
+        })
+
+    @staticmethod
+    def _stats(recorder) -> dict[str, Any]:
+        payload = dict(recorder.stats)
+        with cardata_store.opened(recorder.store_path) as conn:
+            payload["samples"] = cardata_store.sample_count(conn, recorder.vin)
+            payload["oldest_sample"] = cardata_store.oldest_sample(conn, recorder.vin)
+            payload["newest_sample"] = cardata_store.newest_sample(conn, recorder.vin)
+            last_sample = cardata_store.last_sample(conn, recorder.vin)
+        payload["live"] = analytics.live_state(last_sample)
+        return payload
+
+
+class CardataSettingsView(_CardataView):
+    """Update the recorder's own options from the panel.
+
+    Home Assistant's options form is the right home for settings that affect
+    entities; this view exists for two numbers the panel owns - the energy rate
+    that turns kWh into money, and whether to record at all - so the empty cost
+    KPI can be fixed where it is seen. It is admin-only, validates every field
+    before writing, and reloads the entry so the recorder picks the change up.
+    """
+
+    url = "/api/xpeng/cardata/settings"
+    name = "api:xpeng:cardata:settings"
+
+    async def post(self, request: web.Request) -> web.Response:
+        user = request.get("hass_user")
+        if user is not None and not getattr(user, "is_admin", False):
+            raise web.HTTPForbidden(reason="Administrator only")
+
+        entry = next(
+            iter(self.hass.config_entries.async_entries(DOMAIN)), None
+        )
+        if entry is None:
+            raise web.HTTPNotFound(reason="No XPENG entry")
+        try:
+            body = await request.json()
+        except ValueError:
+            raise web.HTTPBadRequest(reason="Expected a JSON body") from None
+        if not isinstance(body, dict):
+            raise web.HTTPBadRequest(reason="Expected a JSON object")
+
+        options = dict(entry.options)
+        if "rate" in body:
+            raw = body.get("rate")
+            try:
+                rate = float(raw or 0)
+            except (TypeError, ValueError):
+                raise web.HTTPBadRequest(reason="rate must be a number") from None
+            if rate < 0 or rate > 10:
+                raise web.HTTPBadRequest(reason="rate must be between 0 and 10")
+            options[CONF_CARDATA_RATE] = rate
+        if "currency" in body:
+            currency = str(body.get("currency") or "").strip().upper()
+            if not (2 <= len(currency) <= 4 and currency.isalpha()):
+                raise web.HTTPBadRequest(reason="currency must be a 3-letter code")
+            options[CONF_CARDATA_CURRENCY] = currency
+        if "retention_days" in body:
+            try:
+                days = int(body.get("retention_days"))
+            except (TypeError, ValueError):
+                raise web.HTTPBadRequest(reason="retention_days must be an integer") from None
+            if not 30 <= days <= 3650:
+                raise web.HTTPBadRequest(reason="retention_days must be 30-3650")
+            options[CONF_CARDATA_RETENTION_DAYS] = days
+        if "enabled" in body:
+            options[CONF_CARDATA_ENABLED] = bool(body.get("enabled"))
+
+        self.hass.config_entries.async_update_entry(entry, options=options)
+        await self.hass.config_entries.async_reload(entry.entry_id)
+        return web.json_response({"ok": True})
+
+
+VIEWS: tuple[type[_CardataView], ...] = (
+    CardataOverviewView,
+    CardataTripsView,
+    CardataChargingView,
+    CardataBatteryView,
+    CardataReportView,
+    CardataMetaView,
+    CardataSettingsView,
+)
+
+
+def async_register_views(hass: HomeAssistant) -> None:
+    """Register every view once per Home Assistant process."""
+    registered = hass.data.setdefault("_xpeng_cardata_views", set())
+    for view in VIEWS:
+        if view.name in registered:
+            continue
+        hass.http.register_view(view(hass))
+        registered.add(view.name)

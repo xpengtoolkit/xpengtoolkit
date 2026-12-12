@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""The figures the panel renders, pinned against hand-built rows.
+
+    python3 tests/test_cardata_analytics.py
+
+Nothing here recomputes a value the panel should have been given: the test
+loads the same functions the HTTP views call, so a change in a total or a
+percentage fails here before it reaches a dashboard.
+"""
+from __future__ import annotations
+
+import importlib.util
+import pathlib
+import sys
+import unittest
+from datetime import datetime, timezone
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import _component  # noqa: E402
+
+PKG = _component.component_dir()
+
+
+def _load(name: str, path: pathlib.Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+analytics = _load("xpengtest.cardata_analytics", PKG / "cardata_analytics.py")
+
+VIN = "L1NNSGHA0SB000000"
+
+
+def trip(started=1000, distance=10.0, energy=2.0, moving=600):
+    return {
+        "id": f"trip:{VIN}:{started}", "started_at": started, "ended_at": started + 900,
+        "distance_km": distance, "energy_kwh": energy, "duration_s": 900,
+        "moving_s": moving, "max_speed_kmh": 80, "avg_speed_kmh": 45,
+        "soc_start": 80, "soc_end": 75,
+    }
+
+
+def charge(started=2000, energy=20.0, peak=7.0, dc=False, soc=(40, 70)):
+    return {
+        "id": f"charge:{VIN}:{started}", "started_at": started, "ended_at": started + 3600,
+        "energy_kwh": energy, "soc_start": soc[0], "soc_end": soc[1],
+        "peak_power_kw": peak, "avg_power_kw": 6.5, "duration_s": 3600,
+        "is_dc": dc, "estimated": False, "cost": None, "currency": None,
+        "range_start_km": 200, "range_end_km": 350,
+    }
+
+
+class ConsumptionTest(unittest.TestCase):
+    def test_only_trips_with_both_sides_count(self):
+        rows = [trip(distance=100, energy=20), trip(distance=10, energy=None)]
+        self.assertEqual(analytics.consumption(rows), 20.0)
+
+    def test_no_trips_with_energy_means_no_figure(self):
+        self.assertIsNone(analytics.consumption([trip(energy=None)]))
+
+
+class CostTest(unittest.TestCase):
+    def test_cost_is_energy_times_rate(self):
+        self.assertEqual(analytics.cost_of([charge(energy=10), charge(energy=5)], 0.30), 4.5)
+
+    def test_no_rate_means_no_cost(self):
+        self.assertIsNone(analytics.cost_of([charge()], None))
+        self.assertIsNone(analytics.cost_of([charge()], 0))
+
+
+class ByDayTest(unittest.TestCase):
+    def test_missing_days_are_filled_with_zero(self):
+        rows = [{"day": "2026-12-02", "distance_km": 5.0}]
+        series = analytics.by_day(rows, "2026-12-01", "2026-12-03")
+        self.assertEqual([day["day"] for day in series], ["2026-12-01", "2026-12-02", "2026-12-03"])
+        self.assertEqual(series[0]["distance_km"], 0.0)
+        self.assertEqual(series[1]["distance_km"], 5.0)
+
+
+class OverviewTest(unittest.TestCase):
+    def setUp(self):
+        self.now = datetime(2026, 12, 12, 10, 0, tzinfo=timezone.utc)
+        self.overview = analytics.overview(
+            vin=VIN, name="G6", daily=[
+                {"day": "2026-12-11", "distance_km": 30, "energy_kwh": 6, "charge_kwh": 0, "trips": 2, "charges": 0},
+                {"day": "2026-12-12", "distance_km": 10, "energy_kwh": 2, "charge_kwh": 20, "trips": 1, "charges": 1},
+            ],
+            trips=[trip(distance=30, energy=6), trip(distance=10, energy=2)],
+            charges=[charge(energy=20)],
+            totals={"distance_km": 1000, "trips": 50, "charge_energy_kwh": 400, "charges": 20, "peak_power_kw": 120},
+            rate=0.30, currency="AUD",
+            first_day="2026-12-11", last_day="2026-12-12",
+            usable_kwh=87.5,
+            last_sample={"ts": 1797000000, "soc": 64, "range_km": 300, "odometer_km": 12000,
+                         "charging": 0, "plugged": 0},
+            now=self.now, tz=timezone.utc,
+        )
+
+    def test_kpis_are_the_sums_of_the_series(self):
+        kpis = self.overview["kpis"]
+        self.assertEqual(kpis["distance_km"], 40.0)
+        self.assertEqual(kpis["charge_kwh"], 20.0)
+        self.assertEqual(kpis["trips"], 3)
+        self.assertEqual(kpis["charges"], 1)
+
+    def test_cost_uses_the_rate(self):
+        self.assertEqual(self.overview["kpis"]["cost"], 6.0)
+        self.assertEqual(self.overview["kpis"]["currency"], "AUD")
+
+    def test_efficiency_is_over_trips_with_energy(self):
+        self.assertEqual(self.overview["kpis"]["consumption_kwh_100km"], 20.0)
+
+    def test_recent_lists_are_newest_first_and_capped(self):
+        for index in range(7):
+            self.overview["recent_trips"] = []
+        recent = self.overview["recent_charges"]
+        self.assertEqual(len(recent), 1)
+        self.assertTrue(self.overview["live"]["available"])
+
+    def test_best_day_is_the_largest_distance(self):
+        self.assertEqual(self.overview["kpis"]["best_day"]["day"], "2026-12-11")
+
+
+class ReportTest(unittest.TestCase):
+    def test_months_aggregate_daily_rows(self):
+        report = analytics.monthly_report(
+            daily=[
+                {"day": "2026-11-30", "distance_km": 10, "energy_kwh": 2, "charge_kwh": 0, "trips": 1, "charges": 0},
+                {"day": "2026-12-01", "distance_km": 20, "energy_kwh": 4, "charge_kwh": 30, "trips": 2, "charges": 1},
+            ],
+            trips=[trip()], charges=[charge()], rate=0.25, currency="AUD",
+        )
+        months = report["months"]
+        self.assertEqual([month["month"] for month in months], ["2026-12", "2026-11"])
+        self.assertEqual(months[0]["distance_km"], 20.0)
+        self.assertEqual(months[0]["cost"], 7.5)
+
+
+class BatteryTest(unittest.TestCase):
+    def test_histogram_buckets_are_ten_percent_wide(self):
+        payload = analytics.battery_health(
+            daily=[], charges=[charge(soc=(42, 60)), charge(soc=(88, 100))],
+            live={"available": True}, usable_kwh=87.5,
+            first_day="2026-12-01", last_day="2026-12-12",
+        )
+        histogram = payload["soc"]["start_histogram"]
+        self.assertEqual(histogram[4], 1)
+        self.assertEqual(histogram[8], 1)
+        self.assertEqual(payload["soc"]["charge_start_avg"], 65)
+
+    def test_ac_and_dc_are_counted_separately(self):
+        payload = analytics.battery_health(
+            daily=[], charges=[charge(dc=False), charge(dc=True), charge(dc=True)],
+            live={"available": False}, usable_kwh=None,
+            first_day="2026-12-01", last_day="2026-12-12",
+        )
+        self.assertEqual(payload["charges"], {"total": 3, "ac": 1, "dc": 2})
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

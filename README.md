@@ -277,6 +277,13 @@ included. It is off by default; see
 TeslaMate with a history browser and 24 pre-provisioned Grafana dashboards; it
 relays this provider rather than talking to the car itself.
 
+**XPENG Data** is a local sidebar panel for the same telemetry: it records
+throttled samples to a SQLite file under `/config/xpeng-cardata/`, derives trips,
+charging sessions, efficiency and monthly reports, and renders them in a panel
+shaped like the xpengcardata app. It is opt-in — the panel starts with a
+one-click **Turn on local recording** button — and needs no extra credentials and
+no cloud. See [docs/CARDATA.md](docs/CARDATA.md).
+
 The sensors, binary sensors, tracker, calendar and image are always created. The
 **command** entities - lock, climate, select, number, switch and button - depend on
 [Command permissions](#command-permissions---what-the-integration-may-do-to-the-car):

@@ -1,0 +1,523 @@
+"""The local XPENG data store: one SQLite file, written by the integration.
+
+What this is for
+----------------
+The integration already receives everything the car reports - state of charge,
+odometer, speed, position, charge power, temperatures - and keeps only the last
+frame of it. This module is the durable half: a small SQLite database under the
+config directory that holds
+
+* ``samples``  - throttled telemetry rows (one per 30s driving, 60s charging,
+  15min parked), the raw material for anything derived;
+* ``trips`` / ``trip_points`` and ``charges`` / ``charge_points`` - derived,
+  rebuilt idempotently from samples so a rule change does not need a migration;
+* ``daily`` - per-day rollups, also derived;
+* ``vehicles`` - name, model and usable pack size per VIN.
+
+Design rules worth keeping
+--------------------------
+* **Nothing here imports Home Assistant.** Every function is plain Python, so
+  the schema, the upserts and the pruning can be tested without an HA install.
+* **Derived tables are replaceable.** A trip or charge id is
+  ``<kind>:<vin>:<started_at>``, so rebuilding a window replaces rows instead of
+  duplicating them, and a late-arriving sample repairs the day it belongs to.
+* **WAL, one writer.** Readers (the HTTP views) and the recorder share the file
+  through separate connections in WAL mode. A busy timeout is set because a
+  panel read must wait for a batch insert, not fail.
+* **Retention never touches derived rows.** Pruning samples after the retention
+  window keeps a year of trips and charges in a few hundred kilobytes; the raw
+  1 Hz material is the only thing that grows without bound.
+"""
+from __future__ import annotations
+
+import os
+import sqlite3
+from contextlib import contextmanager
+from typing import Any, Iterable, Iterator, Sequence
+
+#: Bumped when a change needs new DDL. Existing files are migrated forward.
+SCHEMA_VERSION = 1
+
+#: Seconds a reader waits on a writer before giving up. A batch insert is small
+#: and frequent, so anything beyond this means a real problem worth raising.
+BUSY_TIMEOUT_MS = 5000
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS vehicles (
+    vin       TEXT PRIMARY KEY,
+    name      TEXT,
+    model     TEXT,
+    capacity_kwh REAL,
+    updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS samples (
+    vin         TEXT NOT NULL,
+    ts          INTEGER NOT NULL,
+    soc         REAL,
+    range_km    REAL,
+    odometer_km REAL,
+    speed_kmh   REAL,
+    power_kw    REAL,
+    lat         REAL,
+    lon         REAL,
+    heading     REAL,
+    charging    INTEGER,
+    plugged     INTEGER,
+    shift       TEXT,
+    cabin_c     REAL,
+    outside_c   REAL,
+    tyre_fl     REAL,
+    tyre_fr     REAL,
+    tyre_rl     REAL,
+    tyre_rr     REAL,
+    source      TEXT,
+    PRIMARY KEY (vin, ts)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS trips (
+    id             TEXT PRIMARY KEY,
+    vin            TEXT NOT NULL,
+    started_at     INTEGER NOT NULL,
+    ended_at       INTEGER NOT NULL,
+    distance_km    REAL NOT NULL DEFAULT 0,
+    duration_s     INTEGER NOT NULL DEFAULT 0,
+    moving_s       INTEGER NOT NULL DEFAULT 0,
+    energy_kwh     REAL,
+    soc_start      REAL,
+    soc_end        REAL,
+    odometer_start REAL,
+    odometer_end   REAL,
+    max_speed_kmh  REAL,
+    avg_speed_kmh  REAL,
+    start_lat      REAL,
+    start_lon      REAL,
+    end_lat        REAL,
+    end_lon        REAL,
+    points         INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS trips_vin_start ON trips(vin, started_at);
+
+CREATE TABLE IF NOT EXISTS trip_points (
+    trip_id   TEXT NOT NULL,
+    ts        INTEGER NOT NULL,
+    lat       REAL,
+    lon       REAL,
+    speed_kmh REAL,
+    soc       REAL,
+    PRIMARY KEY (trip_id, ts)
+);
+
+CREATE TABLE IF NOT EXISTS charges (
+    id             TEXT PRIMARY KEY,
+    vin            TEXT NOT NULL,
+    started_at     INTEGER NOT NULL,
+    ended_at       INTEGER NOT NULL,
+    energy_kwh     REAL NOT NULL DEFAULT 0,
+    soc_start      REAL,
+    soc_end        REAL,
+    range_start_km REAL,
+    range_end_km   REAL,
+    peak_power_kw  REAL,
+    avg_power_kw   REAL,
+    duration_s     INTEGER NOT NULL DEFAULT 0,
+    is_dc          INTEGER NOT NULL DEFAULT 0,
+    odometer_km    REAL,
+    cost           REAL,
+    currency       TEXT,
+    start_lat      REAL,
+    start_lon      REAL,
+    estimated      INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS charges_vin_start ON charges(vin, started_at);
+
+CREATE TABLE IF NOT EXISTS charge_points (
+    charge_id TEXT NOT NULL,
+    ts        INTEGER NOT NULL,
+    power_kw  REAL,
+    soc       REAL,
+    PRIMARY KEY (charge_id, ts)
+);
+
+CREATE TABLE IF NOT EXISTS daily (
+    vin         TEXT NOT NULL,
+    day         TEXT NOT NULL,
+    distance_km REAL NOT NULL DEFAULT 0,
+    energy_kwh  REAL NOT NULL DEFAULT 0,
+    charge_kwh  REAL NOT NULL DEFAULT 0,
+    trips       INTEGER NOT NULL DEFAULT 0,
+    charges     INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (vin, day)
+);
+"""
+
+SAMPLE_COLUMNS: tuple[str, ...] = (
+    "vin", "ts", "soc", "range_km", "odometer_km", "speed_kmh", "power_kw",
+    "lat", "lon", "heading", "charging", "plugged", "shift", "cabin_c",
+    "outside_c", "tyre_fl", "tyre_fr", "tyre_rl", "tyre_rr", "source",
+)
+
+
+def connect(path: str) -> sqlite3.Connection:
+    """Open the store in WAL mode with a bounded wait for the writer."""
+    directory = os.path.dirname(path)
+    if directory:
+        os.makedirs(directory, exist_ok=True)
+    conn = sqlite3.connect(path, timeout=BUSY_TIMEOUT_MS / 1000)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
+    return conn
+
+
+def init_db(conn: sqlite3.Connection) -> None:
+    """Create or migrate the schema. Safe to call on every open."""
+    conn.executescript(SCHEMA)
+    version = _get_meta(conn, "schema_version")
+    if version is None:
+        _set_meta(conn, "schema_version", str(SCHEMA_VERSION))
+    elif int(version) < SCHEMA_VERSION:
+        _set_meta(conn, "schema_version", str(SCHEMA_VERSION))
+    conn.commit()
+
+
+@contextmanager
+def opened(path: str, *, init: bool = True) -> Iterator[sqlite3.Connection]:
+    """Connection that always closes, and commits on a clean exit."""
+    conn = connect(path)
+    try:
+        if init:
+            init_db(conn)
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def _get_meta(conn: sqlite3.Connection, key: str) -> str | None:
+    row = conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+    return None if row is None else str(row["value"])
+
+
+def _set_meta(conn: sqlite3.Connection, key: str, value: str) -> None:
+    conn.execute(
+        "INSERT INTO meta(key, value) VALUES(?, ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (key, value),
+    )
+
+
+def get_meta(conn: sqlite3.Connection, key: str) -> str | None:
+    return _get_meta(conn, key)
+
+
+def set_meta(conn: sqlite3.Connection, key: str, value: str) -> None:
+    _set_meta(conn, key, value)
+
+
+def upsert_vehicle(
+    conn: sqlite3.Connection,
+    vin: str,
+    *,
+    name: str | None = None,
+    model: str | None = None,
+    capacity_kwh: float | None = None,
+    updated_at: int = 0,
+) -> None:
+    """Record the car's identity. Absent fields keep what is already stored."""
+    conn.execute(
+        """
+        INSERT INTO vehicles(vin, name, model, capacity_kwh, updated_at)
+        VALUES(?, ?, ?, ?, ?)
+        ON CONFLICT(vin) DO UPDATE SET
+            name = COALESCE(excluded.name, vehicles.name),
+            model = COALESCE(excluded.model, vehicles.model),
+            capacity_kwh = COALESCE(excluded.capacity_kwh, vehicles.capacity_kwh),
+            updated_at = MAX(vehicles.updated_at, excluded.updated_at)
+        """,
+        (vin, name, model, capacity_kwh, updated_at),
+    )
+
+
+def get_vehicle(conn: sqlite3.Connection, vin: str) -> dict[str, Any] | None:
+    row = conn.execute("SELECT * FROM vehicles WHERE vin = ?", (vin,)).fetchone()
+    return None if row is None else dict(row)
+
+
+def insert_samples(conn: sqlite3.Connection, rows: Iterable[dict[str, Any]]) -> int:
+    """Insert telemetry rows, ignoring a timestamp already held.
+
+    A duplicate is the normal case - the REST fallback and an MQTT frame can
+    describe the same instant - and the first row wins. Returns how many rows
+    were new, which is what the recorder reports as its write rate.
+    """
+    values = [tuple(row.get(column) for column in SAMPLE_COLUMNS) for row in rows]
+    if not values:
+        return 0
+    before = conn.total_changes
+    conn.executemany(
+        f"INSERT OR IGNORE INTO samples({', '.join(SAMPLE_COLUMNS)}) "
+        f"VALUES({', '.join('?' for _ in SAMPLE_COLUMNS)})",
+        values,
+    )
+    return conn.total_changes - before
+
+
+def samples_between(
+    conn: sqlite3.Connection, vin: str, start: int, end: int
+) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT * FROM samples WHERE vin = ? AND ts >= ? AND ts < ? ORDER BY ts",
+        (vin, start, end),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def last_sample(conn: sqlite3.Connection, vin: str) -> dict[str, Any] | None:
+    row = conn.execute(
+        "SELECT * FROM samples WHERE vin = ? ORDER BY ts DESC LIMIT 1", (vin,)
+    ).fetchone()
+    return None if row is None else dict(row)
+
+
+def sample_count(conn: sqlite3.Connection, vin: str) -> int:
+    row = conn.execute(
+        "SELECT COUNT(*) AS n FROM samples WHERE vin = ?", (vin,)
+    ).fetchone()
+    return int(row["n"]) if row else 0
+
+
+def oldest_sample(conn: sqlite3.Connection, vin: str) -> int | None:
+    row = conn.execute(
+        "SELECT MIN(ts) AS ts FROM samples WHERE vin = ?", (vin,)
+    ).fetchone()
+    return None if row is None or row["ts"] is None else int(row["ts"])
+
+
+def newest_sample(conn: sqlite3.Connection, vin: str) -> int | None:
+    row = conn.execute(
+        "SELECT MAX(ts) AS ts FROM samples WHERE vin = ?", (vin,)
+    ).fetchone()
+    return None if row is None or row["ts"] is None else int(row["ts"])
+
+
+def delete_samples_before(conn: sqlite3.Connection, vin: str, cutoff: int) -> int:
+    before = conn.total_changes
+    conn.execute("DELETE FROM samples WHERE vin = ? AND ts < ?", (vin, cutoff))
+    return conn.total_changes - before
+
+
+def replace_trips(
+    conn: sqlite3.Connection,
+    vin: str,
+    start: int,
+    end: int,
+    trips: Sequence[dict[str, Any]],
+    points: dict[str, Sequence[dict[str, Any]]] | None = None,
+) -> int:
+    """Replace derived trips whose *start* falls in ``[start, end)``.
+
+    Deleting by start rather than by overlap is deliberate: a rebuild window is
+    chosen with a margin (the recorder rewrites the last few days), so any trip
+    starting inside it is fully described by the new result.
+    """
+    points = points or {}
+    ids = [trip["id"] for trip in trips]
+    conn.execute(
+        "DELETE FROM trips WHERE vin = ? AND started_at >= ? AND started_at < ?",
+        (vin, start, end),
+    )
+    if ids:
+        conn.executemany(
+            "DELETE FROM trip_points WHERE trip_id = ?",
+            [(trip_id,) for trip_id in ids],
+        )
+    conn.executemany(
+        """
+        INSERT INTO trips(id, vin, started_at, ended_at, distance_km, duration_s,
+                          moving_s, energy_kwh, soc_start, soc_end, odometer_start,
+                          odometer_end, max_speed_kmh, avg_speed_kmh, start_lat,
+                          start_lon, end_lat, end_lon, points)
+        VALUES(:id, :vin, :started_at, :ended_at, :distance_km, :duration_s,
+               :moving_s, :energy_kwh, :soc_start, :soc_end, :odometer_start,
+               :odometer_end, :max_speed_kmh, :avg_speed_kmh, :start_lat,
+               :start_lon, :end_lat, :end_lon, :points)
+        """,
+        trips,
+    )
+    for trip_id, rows in points.items():
+        conn.executemany(
+            "INSERT OR IGNORE INTO trip_points(trip_id, ts, lat, lon, speed_kmh, soc) "
+            "VALUES(?, ?, ?, ?, ?, ?)",
+            [
+                (trip_id, r.get("ts"), r.get("lat"), r.get("lon"),
+                 r.get("speed_kmh"), r.get("soc"))
+                for r in rows
+            ],
+        )
+    return len(trips)
+
+
+def replace_charges(
+    conn: sqlite3.Connection,
+    vin: str,
+    start: int,
+    end: int,
+    charges: Sequence[dict[str, Any]],
+    points: dict[str, Sequence[dict[str, Any]]] | None = None,
+) -> int:
+    points = points or {}
+    ids = [charge["id"] for charge in charges]
+    conn.execute(
+        "DELETE FROM charges WHERE vin = ? AND started_at >= ? AND started_at < ?",
+        (vin, start, end),
+    )
+    if ids:
+        conn.executemany(
+            "DELETE FROM charge_points WHERE charge_id = ?",
+            [(charge_id,) for charge_id in ids],
+        )
+    conn.executemany(
+        """
+        INSERT INTO charges(id, vin, started_at, ended_at, energy_kwh, soc_start,
+                            soc_end, range_start_km, range_end_km, peak_power_kw,
+                            avg_power_kw, duration_s, is_dc, odometer_km, cost,
+                            currency, start_lat, start_lon, estimated)
+        VALUES(:id, :vin, :started_at, :ended_at, :energy_kwh, :soc_start,
+               :soc_end, :range_start_km, :range_end_km, :peak_power_kw,
+               :avg_power_kw, :duration_s, :is_dc, :odometer_km, :cost,
+               :currency, :start_lat, :start_lon, :estimated)
+        """,
+        charges,
+    )
+    for charge_id, rows in points.items():
+        conn.executemany(
+            "INSERT OR IGNORE INTO charge_points(charge_id, ts, power_kw, soc) "
+            "VALUES(?, ?, ?, ?)",
+            [
+                (charge_id, r.get("ts"), r.get("power_kw"), r.get("soc"))
+                for r in rows
+            ],
+        )
+    return len(charges)
+
+
+def replace_daily(
+    conn: sqlite3.Connection,
+    vin: str,
+    first_day: str,
+    last_day: str,
+    rows: Sequence[dict[str, Any]],
+) -> int:
+    conn.execute(
+        "DELETE FROM daily WHERE vin = ? AND day >= ? AND day <= ?",
+        (vin, first_day, last_day),
+    )
+    conn.executemany(
+        """
+        INSERT INTO daily(vin, day, distance_km, energy_kwh, charge_kwh, trips, charges)
+        VALUES(:vin, :day, :distance_km, :energy_kwh, :charge_kwh, :trips, :charges)
+        """,
+        rows,
+    )
+    return len(rows)
+
+
+def trips_between(
+    conn: sqlite3.Connection, vin: str, start: int, end: int
+) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT * FROM trips WHERE vin = ? AND started_at >= ? AND started_at < ? "
+        "ORDER BY started_at DESC",
+        (vin, start, end),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def trip(conn: sqlite3.Connection, vin: str, trip_id: str) -> dict[str, Any] | None:
+    row = conn.execute(
+        "SELECT * FROM trips WHERE vin = ? AND id = ?", (vin, trip_id)
+    ).fetchone()
+    return None if row is None else dict(row)
+
+
+def trip_points(conn: sqlite3.Connection, trip_id: str) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT ts, lat, lon, speed_kmh, soc FROM trip_points "
+        "WHERE trip_id = ? ORDER BY ts",
+        (trip_id,),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def charges_between(
+    conn: sqlite3.Connection, vin: str, start: int, end: int
+) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT * FROM charges WHERE vin = ? AND started_at >= ? AND started_at < ? "
+        "ORDER BY started_at DESC",
+        (vin, start, end),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def charge(conn: sqlite3.Connection, vin: str, charge_id: str) -> dict[str, Any] | None:
+    row = conn.execute(
+        "SELECT * FROM charges WHERE vin = ? AND id = ?", (vin, charge_id)
+    ).fetchone()
+    return None if row is None else dict(row)
+
+
+def charge_points(conn: sqlite3.Connection, charge_id: str) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT ts, power_kw, soc FROM charge_points WHERE charge_id = ? ORDER BY ts",
+        (charge_id,),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def daily_between(
+    conn: sqlite3.Connection, vin: str, first_day: str, last_day: str
+) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT * FROM daily WHERE vin = ? AND day >= ? AND day <= ? ORDER BY day",
+        (vin, first_day, last_day),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def totals(conn: sqlite3.Connection, vin: str) -> dict[str, Any]:
+    """Lifetime figures two cheap queries can answer."""
+    trip = conn.execute(
+        "SELECT COUNT(*) AS trips, COALESCE(SUM(distance_km), 0) AS distance_km, "
+        "COALESCE(SUM(energy_kwh), 0) AS energy_kwh, "
+        "COALESCE(SUM(moving_s), 0) AS moving_s, MIN(started_at) AS first_trip "
+        "FROM trips WHERE vin = ?",
+        (vin,),
+    ).fetchone()
+    charge = conn.execute(
+        "SELECT COUNT(*) AS charges, COALESCE(SUM(energy_kwh), 0) AS energy_kwh, "
+        "COALESCE(SUM(cost), 0) AS cost, MAX(peak_power_kw) AS peak_power_kw "
+        "FROM charges WHERE vin = ?",
+        (vin,),
+    ).fetchone()
+    return {
+        "trips": int(trip["trips"]),
+        "distance_km": float(trip["distance_km"]),
+        "trip_energy_kwh": float(trip["energy_kwh"]),
+        "moving_s": int(trip["moving_s"]),
+        "first_trip": trip["first_trip"],
+        "charges": int(charge["charges"]),
+        "charge_energy_kwh": float(charge["energy_kwh"]),
+        "cost": float(charge["cost"]),
+        "peak_power_kw": charge["peak_power_kw"],
+    }

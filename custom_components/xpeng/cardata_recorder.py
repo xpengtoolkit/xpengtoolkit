@@ -1,0 +1,290 @@
+"""Persist the telemetry the integration already receives.
+
+The integration is a push consumer: MQTT frames arrive, the coordinator merges
+them with the REST fallback, entities update, and the last frame is all that
+survives a restart. This module is the durable consumer - one listener on the
+coordinator, one writer thread, one SQLite file.
+
+Why a thread and not an executor job
+------------------------------------
+Every accepted frame is offered here, and a 1 Hz drive would otherwise put a
+disk write on Home Assistant's shared executor once a second. Instead the loop
+does the cheap part (normalise, throttle, enqueue) and a single daemon thread
+owns every write. The queue is bounded: if the disk stalls, frames are dropped
+and **counted**, never queued behind an unbounded backlog - the same rule the
+CAN capture recorder already follows.
+
+What gets stored
+----------------
+The throttling rules live in ``cardata_derive.should_store``; the recorder only
+supplies the previous row and the last stored timestamp. Derived trips, charges
+and day rollups are rebuilt from the samples every few minutes, so a rule change
+needs no migration and a late sample repairs the day it belongs to.
+"""
+from __future__ import annotations
+
+import logging
+import queue
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+from typing import Any, Mapping
+
+from . import cardata_analytics, cardata_derive, cardata_store
+
+_LOGGER = logging.getLogger(__name__)
+
+#: Rows in flight. A day of driving is a few thousand; this is minutes of slack,
+#: and the point at which dropping is better than growing without bound.
+QUEUE_SIZE = 2000
+
+#: A frame whose own timestamp is older than this is not evidence of the car
+#: *now*: a restored cache is hours old and must not be written as a new sample.
+#: The REST fallback deliberately does not move ``last_data_timestamp``, so the
+#: gate is a full day rather than minutes - a parked car's widget poll is still
+#: the best reading available, while a cache restored after a week away is not.
+MAX_FRAME_AGE_SECONDS = 24 * 3600
+
+#: Derived tables are rebuilt this often, covering this many days back. Three
+#: days covers a drive that started before midnight and a charge still running.
+DERIVE_INTERVAL_SECONDS = 300
+REBUILD_DAYS = 3
+
+#: Samples older than this are pruned. Trips, charges and days stay forever;
+#: they are a few hundred kilobytes a year.
+DEFAULT_RETENTION_DAYS = 730
+
+#: Minimum seconds between two prune passes.
+PRUNE_INTERVAL_SECONDS = 6 * 3600
+
+
+class CardataRecorder:
+    """One vehicle's local recorder."""
+
+    def __init__(
+        self,
+        *,
+        hass,
+        vin: str,
+        coordinator,
+        store_path: str,
+        capacity_kwh: float | None,
+        timezone_obj: timezone,
+        rate: float | None = None,
+        currency: str = "AUD",
+        retention_days: int = DEFAULT_RETENTION_DAYS,
+        name: str | None = None,
+        model: str | None = None,
+    ) -> None:
+        self.hass = hass
+        self.vin = vin
+        self.coordinator = coordinator
+        self.store_path = store_path
+        self.capacity_kwh = capacity_kwh
+        self.tz = timezone_obj
+        self.rate = rate
+        self.currency = currency
+        self.retention_days = max(30, int(retention_days))
+        self.name = name
+        self.model = model
+
+        self._queue: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=QUEUE_SIZE)
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
+        self._remove_listener = None
+        self._last_sample: dict[str, Any] | None = None
+        self._last_stored_ts: int | None = None
+        self._dropped = 0
+        self._written = 0
+        self._last_write: float | None = None
+        self._last_error: str | None = None
+        self._started_at = int(time.time())
+
+    # ── lifecycle ──────────────────────────────────────────
+
+    async def async_start(self) -> None:
+        """Open the store, seed the throttle, subscribe and start writing."""
+        await self.hass.async_add_executor_job(self._prepare)
+        self._remove_listener = self.coordinator.async_add_listener(
+            self._on_coordinator_update
+        )
+        self._thread = threading.Thread(
+            target=self._run, name=f"xpeng-cardata-{self.vin}", daemon=True
+        )
+        self._thread.start()
+        _LOGGER.info("XPENG cardata recorder started for %s", self.vin)
+
+    async def async_stop(self) -> None:
+        if self._remove_listener is not None:
+            try:
+                self._remove_listener()
+            except Exception:  # noqa: BLE001 - unload must not raise
+                _LOGGER.debug("could not unsubscribe cardata listener", exc_info=True)
+            self._remove_listener = None
+        self._stop.set()
+        if self._thread is not None:
+            await self.hass.async_add_executor_job(self._thread.join, 10.0)
+            self._thread = None
+        _LOGGER.info(
+            "XPENG cardata recorder stopped for %s (%s rows written)",
+            self.vin, self._written,
+        )
+
+    def _prepare(self) -> None:
+        """Open the file and restore the throttle state from the last row."""
+        with cardata_store.opened(self.store_path) as conn:
+            cardata_store.upsert_vehicle(
+                conn, self.vin, name=self.name, model=self.model,
+                capacity_kwh=self.capacity_kwh, updated_at=int(time.time()),
+            )
+            last = cardata_store.last_sample(conn, self.vin)
+        if last is not None:
+            self._last_sample = last
+            self._last_stored_ts = int(last["ts"])
+
+    # ── the hot path ───────────────────────────────────────
+
+    def _on_coordinator_update(self) -> None:
+        """Offer one accepted frame. Runs on the event loop: keep it cheap."""
+        data = self.coordinator.data
+        if not isinstance(data, Mapping):
+            return
+        stamp = getattr(self.coordinator, "last_data_timestamp", None)
+        now = time.time()
+        if stamp is None:
+            return
+        try:
+            age = now - stamp.timestamp()
+        except (AttributeError, ValueError, OSError):
+            return
+        if age > MAX_FRAME_AGE_SECONDS:
+            # Restored cache or a stale widget: not evidence of the car now.
+            return
+        source = "mqtt" if isinstance(data.get("msg_content"), Mapping) else "rest"
+        # One row per second: two activity transitions inside the same second
+        # (plug in, start charging) are both real, and the table's key would
+        # otherwise silently keep only the first.
+        ts = int(now)
+        if self._last_stored_ts is not None and ts <= self._last_stored_ts:
+            ts = self._last_stored_ts + 1
+        sample = cardata_derive.normalize_sample(
+            data, vin=self.vin, ts=ts, source=source
+        )
+        if sample is None:
+            return
+        if not cardata_derive.should_store(
+            self._last_sample, sample, self._last_stored_ts
+        ):
+            return
+        self._last_sample = sample
+        self._last_stored_ts = sample["ts"]
+        try:
+            self._queue.put_nowait(sample)
+        except queue.Full:
+            self._dropped += 1
+
+    # ── the writer thread ──────────────────────────────────
+
+    def _run(self) -> None:
+        next_derive = 0.0
+        next_prune = time.time() + PRUNE_INTERVAL_SECONDS
+        while not self._stop.is_set():
+            batch: list[dict[str, Any]] = []
+            try:
+                batch.append(self._queue.get(timeout=1.0))
+            except queue.Empty:
+                pass
+            while len(batch) < 200:
+                try:
+                    batch.append(self._queue.get_nowait())
+                except queue.Empty:
+                    break
+            now = time.time()
+            try:
+                if batch:
+                    with cardata_store.opened(self.store_path) as conn:
+                        written = cardata_store.insert_samples(conn, batch)
+                    self._written += written
+                    self._last_write = now
+                if now >= next_derive:
+                    self._rebuild(now)
+                    next_derive = now + DERIVE_INTERVAL_SECONDS
+                if now >= next_prune:
+                    self._prune(now)
+                    next_prune = now + PRUNE_INTERVAL_SECONDS
+                self._last_error = None
+            except Exception as err:  # noqa: BLE001 - the recorder must never die
+                self._last_error = f"{type(err).__name__}: {err}"
+                _LOGGER.warning("XPENG cardata write failed: %s", err, exc_info=True)
+                time.sleep(5)
+        self._drain()
+
+    def _drain(self) -> None:
+        """Write what is still queued when the recorder is stopped."""
+        rows: list[dict[str, Any]] = []
+        while True:
+            try:
+                rows.append(self._queue.get_nowait())
+            except queue.Empty:
+                break
+        if not rows:
+            return
+        try:
+            with cardata_store.opened(self.store_path) as conn:
+                self._written += cardata_store.insert_samples(conn, rows)
+            self._last_write = time.time()
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning("XPENG cardata final flush failed: %s", err)
+
+    def _rebuild(self, now: float) -> None:
+        """Re-derive the last few days from their samples, idempotently."""
+        end = int(now)
+        start = int((datetime.fromtimestamp(now, self.tz) - timedelta(days=REBUILD_DAYS)).timestamp())
+        with cardata_store.opened(self.store_path) as conn:
+            samples = cardata_store.samples_between(conn, self.vin, start, end)
+            if not samples:
+                return
+            trips, tracks = cardata_derive.segment_trips(
+                samples, capacity_kwh=self.capacity_kwh
+            )
+            charges, curves = cardata_derive.segment_charges(
+                samples, capacity_kwh=self.capacity_kwh
+            )
+            cardata_store.replace_trips(conn, self.vin, start, end, trips, tracks)
+            cardata_store.replace_charges(conn, self.vin, start, end, charges, curves)
+
+            first_day = cardata_derive.local_day(start, self.tz)
+            last_day = cardata_derive.local_day(end, self.tz)
+            first_epoch, _ = cardata_analytics.epoch_bounds(first_day, last_day, self.tz)
+            _, last_epoch = cardata_analytics.epoch_bounds(first_day, last_day, self.tz)
+            all_trips = cardata_store.trips_between(conn, self.vin, first_epoch, last_epoch)
+            all_charges = cardata_store.charges_between(conn, self.vin, first_epoch, last_epoch)
+            rows = cardata_derive.daily_rows(
+                all_trips, all_charges, vin=self.vin, tz=self.tz
+            )
+            cardata_store.replace_daily(conn, self.vin, first_day, last_day, rows)
+
+    def _prune(self, now: float) -> None:
+        cutoff = int(now) - self.retention_days * 86400
+        with cardata_store.opened(self.store_path) as conn:
+            removed = cardata_store.delete_samples_before(conn, self.vin, cutoff)
+        if removed:
+            _LOGGER.info(
+                "XPENG cardata pruned %s samples older than %s days",
+                removed, self.retention_days,
+            )
+
+    # ── reporting ──────────────────────────────────────────
+
+    @property
+    def stats(self) -> dict[str, Any]:
+        return {
+            "vin": self.vin,
+            "running": bool(self._thread and self._thread.is_alive()),
+            "started_at": self._started_at,
+            "written": self._written,
+            "dropped": self._dropped,
+            "last_write": self._last_write,
+            "last_error": self._last_error,
+            "queued": self._queue.qsize(),
+        }

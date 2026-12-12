@@ -161,6 +161,23 @@ CONF_USABLE_BATTERY_KWH: Final = "usable_battery_kwh"
 #: Home Assistant; re-exported here because options keys are spelled in const.
 CONF_CHARGE_PORT_CONTROLS: Final = CHARGE_PORT_CONTROLS_OPTION
 
+# Local XPENG Data recorder + sidebar panel (cardata_*.py). Recording is
+# **opt-in**: it stores location history, and enabling that for every install
+# without asking is not a decision an integration gets to make. The panel's
+# empty state turns it on in one click; the vehicle entities are unaffected
+# either way.
+CONF_CARDATA_ENABLED: Final = "cardata_enabled"
+#: Flat household energy rate, in ``cardata_currency`` per kWh. Zero or absent
+#: hides cost figures rather than inventing a price.
+CONF_CARDATA_RATE: Final = "cardata_rate"
+CONF_CARDATA_CURRENCY: Final = "cardata_currency"
+#: Days of raw samples to keep. Trips, charges and day rollups are never pruned.
+CONF_CARDATA_RETENTION_DAYS: Final = "cardata_retention_days"
+
+DEFAULT_CARDATA_ENABLED: Final = False
+DEFAULT_CARDATA_CURRENCY: Final = "AUD"
+DEFAULT_CARDATA_RETENTION_DAYS: Final = 730
+
 # Command permissions. The per-group option keys ARE the group names
 # ("access", "charging", ...) - see command_policy.ALL_GROUPS - so the shape
 # the options form writes and the shape the policy reads are the same one.
