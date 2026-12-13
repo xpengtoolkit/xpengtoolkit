@@ -437,7 +437,7 @@ class ParkedWakeTest(unittest.TestCase):
 
 
 class ParkedWakeAnalyticsTest(unittest.TestCase):
-    def _payload(self, episodes):
+    def _payload(self, episodes, *, wakes_since=DEC1):
         return analytics.parked_drain(
             vin=VIN,
             name="G6",
@@ -449,7 +449,7 @@ class ParkedWakeAnalyticsTest(unittest.TestCase):
             first_day="2026-12-01",
             last_day="2026-12-03",
             signals_since=DEC1,
-            wakes_since=DEC1,
+            wakes_since=wakes_since,
             now=datetime(2026, 12, 3, 12, tzinfo=TZ),
             tz=TZ,
         )
@@ -468,6 +468,26 @@ class ParkedWakeAnalyticsTest(unittest.TestCase):
         self.assertEqual(totals["wakes_car"], 3)
         self.assertAlmostEqual(totals["wakes_per_day"], 4 / 20 * 24, places=2)
         self.assertAlmostEqual(totals["drain_kwh_per_wake"], 2.4 / 4, places=3)
+
+    def test_drain_per_wake_is_scoped_to_the_watched_window(self):
+        # 20 h park, wake tracking started 8 h before it ended: 60 % of the
+        # drain belongs to the watched window, and one wake lands in it.
+        episodes = [episode(DEC1, 20, 2.0, wakes=1, wake_times=[DEC1 + 19 * 3600])]
+        payload = self._payload(episodes, wakes_since=DEC1 + 8 * 3600)
+        totals = payload["totals"]
+        self.assertAlmostEqual(totals["wakes_hours"], 12.0, places=1)
+        self.assertAlmostEqual(totals["drain_kwh_tracked"], 0.96, places=2)
+        self.assertAlmostEqual(totals["drain_kwh_per_wake"], 0.96, places=3)
+
+    def test_drain_per_wake_is_withheld_until_the_window_is_long_enough(self):
+        # The same park with only four watched hours: the association is shown
+        # as a tracked total but not divided into a per-wake figure.
+        episodes = [episode(DEC1, 20, 2.0, wakes=1, wake_times=[DEC1 + 19 * 3600])]
+        payload = self._payload(episodes, wakes_since=DEC1 + 16 * 3600)
+        totals = payload["totals"]
+        self.assertAlmostEqual(totals["wakes_hours"], 4.0, places=1)
+        self.assertAlmostEqual(totals["drain_kwh_tracked"], 0.32, places=2)
+        self.assertIsNone(totals["drain_kwh_per_wake"])
 
     def test_wakes_are_bucketed_on_their_own_day(self):
         episodes = [

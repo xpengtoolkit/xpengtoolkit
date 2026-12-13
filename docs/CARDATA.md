@@ -92,8 +92,10 @@ frames are the chatter of a car that is already awake and are not counted. Each
 wake is attributed either to this integration (a force-upload sent within the
 previous five minutes, from the watchdog, a button, or the active cadence) or to
 the car itself; the tab shows the count, the per-day rate and how many were
-self-inflicted. `drain_kwh_per_wake` is an average over the session, not a
-measurement of what one wake costs.
+self-inflicted. `drain_kwh_per_wake` divides only the drain inside the watched
+window by the wakes recorded there — the park's drain prorated by time, not a
+measurement of what one wake costs — and is withheld until twelve hours of
+parked time have been watched; `drain_kwh_tracked` carries the numerator.
 
 ## What is estimated, and what is not
 

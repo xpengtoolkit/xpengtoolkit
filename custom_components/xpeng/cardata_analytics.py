@@ -606,20 +606,39 @@ def parked_drain(
     # that began recording yesterday and holds a month of parks would otherwise
     # report a rate diluted by sessions nobody watched.
     tracked_seconds = 0.0
+    tracked_kwh = 0.0
+    tracked_has_kwh = False
     if wakes_since is not None:
         for episode in plausible:
+            seconds = int(episode.get("seconds") or 0)
             start = max(int(episode.get("started_at") or 0), int(wakes_since))
             end = int(episode.get("ended_at") or 0)
-            if end > start:
-                tracked_seconds += end - start
+            if end <= start or seconds <= 0:
+                continue
+            overlap = end - start
+            tracked_seconds += overlap
+            if episode.get("drain_kwh") is not None:
+                # Drain is only known across a whole park, so the watched part's
+                # share is the park's drain prorated by time. It is an
+                # association, not what one wake costs.
+                tracked_kwh += float(episode["drain_kwh"]) * overlap / seconds
+                tracked_has_kwh = True
     totals["wakes_hours"] = round(tracked_seconds / 3600, 1)
     totals["wakes_per_day"] = (
         round(total_wakes / (tracked_seconds / 3600) * 24, 2)
         if tracked_seconds >= WAKE_RATE_MIN_HOURS * 3600 else None
     )
+    # The numerator covers only the park time wake recording watched, and it is
+    # withheld until that window is long enough to mean anything - the same rule
+    # the rate follows. A park that started a day before wake tracking did would
+    # otherwise charge its whole drain to the one wake at the end.
+    totals["drain_kwh_tracked"] = (
+        round(tracked_kwh, 2) if tracked_has_kwh else None
+    )
     totals["drain_kwh_per_wake"] = (
-        round(totals["drain_kwh"] / total_wakes, 3)
-        if totals["drain_kwh"] is not None and total_wakes else None
+        round(tracked_kwh / total_wakes, 3)
+        if tracked_has_kwh and total_wakes
+        and tracked_seconds >= WAKE_RATE_MIN_HOURS * 3600 else None
     )
 
     # ── conditions ──
