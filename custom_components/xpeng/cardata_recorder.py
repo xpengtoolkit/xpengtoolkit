@@ -106,6 +106,7 @@ class CardataRecorder:
         #: never from a stub-class ack: a sleeping car answers with those, and a
         #: wake begins with one (the ack, then the full state a second later).
         self._last_full_at: float | None = None
+        self._pending_last_full: int | None = None
         self._last_wake_ts: int | None = None
         self._wakes_written = 0
         self._dropped = 0
@@ -154,12 +155,19 @@ class CardataRecorder:
         full state and is silently not a wake.
         """
         frame_at = getattr(self.coordinator, "last_frame_at", None)
-        if frame_at is None:
-            return
-        self._last_frame_at = float(frame_at)
-        self._last_frame_seq = int(getattr(self.coordinator, "frame_seq", 0) or 0)
-        if getattr(self.coordinator, "last_frame_kind", None) == "full":
-            self._last_full_at = float(frame_at)
+        if frame_at is not None:
+            self._last_frame_at = float(frame_at)
+            self._last_frame_seq = int(
+                getattr(self.coordinator, "frame_seq", 0) or 0
+            )
+        # last_full_at, not the last frame: a partial arrives between full states
+        # every few minutes and would otherwise throw the baseline away.
+        full_at = getattr(self.coordinator, "last_full_at", None)
+        if full_at is not None:
+            self._last_full_at = float(full_at)
+            # Persist it too: this boot's cold-start frame arrived before the
+            # recorder existed, so the store has no marker for it yet.
+            self._pending_last_full = int(full_at)
 
     def _prepare(self) -> None:
         """Open the file and restore the throttle state from the last row."""
@@ -170,16 +178,24 @@ class CardataRecorder:
             )
             last = cardata_store.last_sample(conn, self.vin)
             last_wake = cardata_store.last_wake(conn, self.vin)
+            stored_full = cardata_store.get_meta(conn, "last_full_state_ts")
         if last is not None:
             self._last_sample = last
             self._last_stored_ts = int(last["ts"])
         # Keeps a restart from counting the same wake twice.
         self._last_wake_ts = last_wake
+        # ...and keeps a restart from losing the quiet gap. Without this the
+        # first wake after a restart was seeded, not counted (measured
+        # 2026-12-14 08:31: the whole overnight park had no baseline).
+        try:
+            self._last_full_at = float(stored_full) if stored_full else None
+        except (TypeError, ValueError):
+            self._last_full_at = None
         # A wake is measured against the previous full state, and a restart has
-        # none. Counting from now means the first frame after a reload can never
-        # be mistaken for one; the gap a real wake needs is longer than a reload.
+        # none of its own. Counting frames from now means the first frame after a
+        # reload cannot be mistaken for one; the full-state baseline itself comes
+        # from the store above, so a restart does not lose the quiet gap.
         self._last_frame_at = time.time()
-        self._last_full_at = None
 
     # ── the hot path ───────────────────────────────────────
 
@@ -244,6 +260,7 @@ class CardataRecorder:
         kind = getattr(coordinator, "last_frame_kind", None)
         if kind == "full":
             self._last_full_at = float(frame_at)
+            self._pending_last_full = int(frame_at)
         if previous is None:
             if kind == "full" and cardata_derive.is_parked_sample(sample):
                 _LOGGER.info(
@@ -318,6 +335,12 @@ class CardataRecorder:
                     with cardata_store.opened(self.store_path) as conn:
                         written = cardata_store.insert_samples(conn, batch) if batch else 0
                         self._wakes_written += cardata_store.insert_wakes(conn, wakes)
+                        if self._pending_last_full is not None:
+                            cardata_store.set_meta(
+                                conn, "last_full_state_ts",
+                                str(self._pending_last_full),
+                            )
+                            self._pending_last_full = None
                     self._written += written
                     self._last_write = now
                 if now >= next_derive:
@@ -347,12 +370,17 @@ class CardataRecorder:
                 wakes.append(self._wake_queue.get_nowait())
             except queue.Empty:
                 break
-        if not rows and not wakes:
+        if not rows and not wakes and self._pending_last_full is None:
             return
         try:
             with cardata_store.opened(self.store_path) as conn:
                 self._written += cardata_store.insert_samples(conn, rows)
                 self._wakes_written += cardata_store.insert_wakes(conn, wakes)
+                if self._pending_last_full is not None:
+                    cardata_store.set_meta(
+                        conn, "last_full_state_ts", str(self._pending_last_full)
+                    )
+                    self._pending_last_full = None
             self._last_write = time.time()
         except Exception as err:  # noqa: BLE001
             _LOGGER.warning("XPENG cardata final flush failed: %s", err)

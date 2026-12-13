@@ -198,6 +198,11 @@ class XPengDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.last_frame_kind: str | None = None
         self.last_frame_bytes: int | None = None
         self.last_frame_mode: float | None = None
+        #: When the last *full* state arrived. Kept apart from last_frame_at
+        #: because partials arrive between full states (a sleeping car answers a
+        #: query with one every 15 minutes), and the park analysis measures the
+        #: quiet gap from the last full state.
+        self.last_full_at: float | None = None
         #: When a query was last answered with a stub. A sleeping car gives one,
         #: so a full state after it is a wake even if little time passed.
         self.last_stub_at: float | None = None
@@ -556,6 +561,8 @@ class XPengDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.frame_seq = int(getattr(self, "frame_seq", 0) or 0) + 1
         self.last_frame_at = frame_now
         self.last_frame_kind = frame_kind
+        if frame_kind == "full":
+            self.last_full_at = frame_now
         try:
             self.last_frame_bytes = int(frame_bytes) if frame_bytes is not None else None
         except (TypeError, ValueError):

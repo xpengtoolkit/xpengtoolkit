@@ -73,6 +73,7 @@ class FakeCoordinator:
         self.last_frame_bytes = None
         self.last_frame_mode = None
         self.last_frame_since_stub = None
+        self.last_full_at = None
         self.poll_status = {}
 
     def async_add_listener(self, callback):
@@ -234,6 +235,7 @@ class RecorderTest(unittest.IsolatedAsyncioTestCase):
         self.coordinator.frame_seq = 1
         self.coordinator.last_frame_at = base
         self.coordinator.last_frame_kind = "full"
+        self.coordinator.last_full_at = base
         await self.recorder.async_stop()
         self.recorder = recorder_module.CardataRecorder(
             hass=FakeHass(), vin=VIN, coordinator=self.coordinator,
@@ -246,6 +248,49 @@ class RecorderTest(unittest.IsolatedAsyncioTestCase):
         wakes = self._wakes()
         self.assertEqual(len(wakes), 1)
         self.assertEqual(wakes[0]["gap_s"], 1200)
+
+    async def test_a_partial_as_the_last_frame_does_not_hide_the_baseline(self):
+        # 2026-12-14 08:31: a partial was the last frame at start, so seeding
+        # from last_frame_kind threw the full-state baseline away and the first
+        # wake after it was seeded instead of counted.
+        base = time.time() - 7200
+        self.coordinator.frame_seq = 2
+        self.coordinator.last_frame_at = base + 600
+        self.coordinator.last_frame_kind = "partial"
+        self.coordinator.last_full_at = base
+        await self.recorder.async_stop()
+        self.recorder = recorder_module.CardataRecorder(
+            hass=FakeHass(), vin=VIN, coordinator=self.coordinator,
+            store_path=self.path, capacity_kwh=87.5, timezone_obj=timezone.utc,
+            rate=0.30, currency="AUD", name="G6",
+        )
+        await self.recorder.async_start()
+        self.coordinator.push(frame(soc=59), kind="full", at=base + 1200)
+        await self.recorder.async_stop()
+        wakes = self._wakes()
+        self.assertEqual(len(wakes), 1)
+        self.assertEqual(wakes[0]["gap_s"], 1200)
+
+    async def test_the_baseline_survives_a_restart(self):
+        base = time.time() - 7200
+        self.coordinator.push(frame(soc=60), kind="full", at=base)
+        await self.recorder.async_stop()
+        with store.opened(self.path) as conn:
+            self.assertEqual(
+                store.get_meta(conn, "last_full_state_ts"), str(int(base))
+            )
+        fresh = FakeCoordinator()
+        self.recorder = recorder_module.CardataRecorder(
+            hass=FakeHass(), vin=VIN, coordinator=fresh,
+            store_path=self.path, capacity_kwh=87.5, timezone_obj=timezone.utc,
+            rate=0.30, currency="AUD", name="G6",
+        )
+        await self.recorder.async_start()
+        fresh.push(frame(soc=59), kind="full", at=base + 3600)
+        await self.recorder.async_stop()
+        wakes = self._wakes()
+        self.assertEqual(len(wakes), 1)
+        self.assertEqual(wakes[0]["gap_s"], 3600)
 
     async def test_an_awake_car_that_keeps_talking_is_not_a_wake(self):
         base = time.time()
