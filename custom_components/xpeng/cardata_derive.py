@@ -353,6 +353,16 @@ WAKE_GAP_SECONDS = 600
 #: a sleeping car, it only asks.
 WAKE_ATTRIBUTION_SECONDS = 300
 
+#: How recent a stub has to be for it to stand in for the quiet gap. A stub is
+#: the sleeping car's "nothing new", so a full state a minute later is a wake
+#: even though the clock since the last frame is short - which is exactly the
+#: case a manual wake produces (query, stub, force-upload, full state).
+WAKE_STUB_SECONDS = 900
+
+#: One wake per window. A force-upload burst can produce several full states a
+#: few minutes apart; they are one wake, not three.
+WAKE_COOLDOWN_SECONDS = 900
+
 
 def wake_row(
     previous_frame_ts: int | None,
@@ -364,6 +374,8 @@ def wake_row(
     mode: float | None = None,
     query_kind: str | None = None,
     query_at: int | None = None,
+    since_stub: float | None = None,
+    previous_wake_ts: int | None = None,
 ) -> dict[str, Any] | None:
     """One wake row for a frame, or None when the frame does not prove a wake.
 
@@ -383,7 +395,15 @@ def wake_row(
     if previous_frame_ts is None:
         return None
     gap = int(frame_ts) - int(previous_frame_ts)
-    if gap < WAKE_GAP_SECONDS:
+    # A stub is a sleeping car answering "nothing new"; the full state after it
+    # is a wake even when the last frame was only a minute ago.
+    stub_recent = since_stub is not None and since_stub <= WAKE_STUB_SECONDS
+    if gap < WAKE_GAP_SECONDS and not stub_recent:
+        return None
+    if (
+        previous_wake_ts is not None
+        and int(frame_ts) - int(previous_wake_ts) < WAKE_COOLDOWN_SECONDS
+    ):
         return None
     integration = (
         query_kind == "force_upload"

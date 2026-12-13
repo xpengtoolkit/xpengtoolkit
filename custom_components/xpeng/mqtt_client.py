@@ -274,6 +274,10 @@ class XPengMQTTClient:
         # cycle. This is the clock staleness/escalation is measured on.
         self._last_meaningful_state_ts: float = time.time()
         self._state_callback: Callable[[dict[str, Any]], None] | None = None
+        #: Called when a query is answered with a stub - the sleeping car's
+        #: "nothing new" ack. The park analysis uses it as proof the car was
+        #: asleep just before a full state, whatever the elapsed time.
+        self._stub_callback: Callable[[], None] | None = None
         # Repairs one state frame before it is stored: sentinel_guard.py replaces
         # a wake frame's placeholder tyre pressures with the last real readings.
         # Injected so this module keeps no project imports of its own; None means
@@ -506,6 +510,10 @@ class XPengMQTTClient:
     ) -> None:
         """Set callback for MQTT listener messages (topic, payload)."""
         self._listener_callback = callback
+
+    def set_stub_callback(self, callback: Callable[[], None] | None) -> None:
+        """Register the "the car answered with a stub" notification."""
+        self._stub_callback = callback
 
     def set_capture_callback(
         self, callback: Callable[[str, bytes, int, bool], None] | None
@@ -1481,6 +1489,11 @@ class XPengMQTTClient:
                     _LOGGER.debug(
                         "Stub response (%dB) — nothing new to merge", payload_len
                     )
+                    if self._stub_callback is not None:
+                        try:
+                            self._stub_callback()
+                        except Exception:  # noqa: BLE001 - never break ingest
+                            _LOGGER.debug("stub callback failed", exc_info=True)
                     return
                 # A frame merged onto a baseline that the event loop has since
                 # replaced (the REST fallback adopting its fresher state) is

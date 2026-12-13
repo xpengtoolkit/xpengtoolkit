@@ -398,6 +398,17 @@ class WakeTest(unittest.TestCase):
         charging = sample(3600, 70, charging_state=2)
         self.assertIsNone(self._wake(0, 3600, sample_row=charging))
 
+    def test_a_full_state_right_after_a_stub_is_a_wake(self):
+        found = self._wake(0, 120, since_stub=30)
+        self.assertIsNotNone(found, "a stub means the car was asleep a moment ago")
+        self.assertEqual(found["gap_s"], 120)
+
+    def test_a_stale_stub_does_not_replace_the_gap(self):
+        self.assertIsNone(self._wake(0, 120, since_stub=1200))
+
+    def test_a_second_full_state_in_the_same_burst_is_not_a_second_wake(self):
+        self.assertIsNone(self._wake(0, 3600, previous_wake_ts=3600 - 200))
+
     def test_a_force_upload_just_before_the_wake_is_credited(self):
         found = self._wake(0, 3600, query_kind="force_upload", query_at=3600 - 60)
         self.assertEqual(found["source"], "integration")

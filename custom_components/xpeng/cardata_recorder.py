@@ -102,6 +102,7 @@ class CardataRecorder:
         )
         self._last_frame_seq = 0
         self._last_frame_at: float | None = None
+        self._last_wake_ts: int | None = None
         self._wakes_written = 0
         self._dropped = 0
         self._written = 0
@@ -147,9 +148,12 @@ class CardataRecorder:
                 capacity_kwh=self.capacity_kwh, updated_at=int(time.time()),
             )
             last = cardata_store.last_sample(conn, self.vin)
+            last_wake = cardata_store.last_wake(conn, self.vin)
         if last is not None:
             self._last_sample = last
             self._last_stored_ts = int(last["ts"])
+        # Keeps a restart from counting the same wake twice.
+        self._last_wake_ts = last_wake
         # A wake is measured against the previous frame, and a restart has none.
         # Counting from now means the first frame after a reload can never be
         # mistaken for one; the gap a real wake needs is longer than a reload.
@@ -219,18 +223,39 @@ class CardataRecorder:
             return
         status = getattr(coordinator, "poll_status", None) or {}
         query_at = status.get("last_query_at")
+        kind = getattr(coordinator, "last_frame_kind", None)
         row = cardata_derive.wake_row(
             previous,
             int(frame_at),
             sample,
-            kind=getattr(coordinator, "last_frame_kind", None),
+            kind=kind,
             frame_bytes=getattr(coordinator, "last_frame_bytes", None),
             mode=getattr(coordinator, "last_frame_mode", None),
             query_kind=status.get("last_query_kind"),
             query_at=int(query_at) if query_at else None,
+            since_stub=getattr(coordinator, "last_frame_since_stub", None),
+            previous_wake_ts=self._last_wake_ts,
         )
         if row is None:
+            # A full state while parked that did not count is worth a line: it
+            # is either a burst (cooldown) or a wake the rule was too strict for.
+            if kind == "full" and cardata_derive.is_parked_sample(sample):
+                _LOGGER.info(
+                    "Wake check: full state after %.0fs (stub %ss ago) — not a wake",
+                    float(frame_at) - float(previous),
+                    (
+                        f"{getattr(coordinator, 'last_frame_since_stub', 0):.0f}"
+                        if getattr(coordinator, "last_frame_since_stub", None)
+                        is not None else "none",
+                    ),
+                )
             return
+        self._last_wake_ts = row["ts"]
+        _LOGGER.info(
+            "Parked wake recorded at %s: %s, gap %.0fs, source %s",
+            datetime.fromtimestamp(row["ts"], self.tz).isoformat(timespec="seconds"),
+            row["kind"], row["gap_s"], row["source"],
+        )
         try:
             self._wake_queue.put_nowait(row)
         except queue.Full:

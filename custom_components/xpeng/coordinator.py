@@ -198,6 +198,10 @@ class XPengDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.last_frame_kind: str | None = None
         self.last_frame_bytes: int | None = None
         self.last_frame_mode: float | None = None
+        #: When a query was last answered with a stub. A sleeping car gives one,
+        #: so a full state after it is a wake even if little time passed.
+        self.last_stub_at: float | None = None
+        self.last_frame_since_stub: float | None = None
         # Distinct from last_data_timestamp: only bumped when a message
         # actually carried fresh charge/odometer data, not just any MQTT
         # traffic (partial pings for door/window/ext must not mask staleness
@@ -538,6 +542,12 @@ class XPengDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         data = with_previous_charge(data, self._last_full_data)
         self._last_full_data = data
         frame_now = time.time()
+        stub_at = getattr(self, "last_stub_at", None)
+        # A frame means the car is talking, so a stub before it is spent.
+        self.last_frame_since_stub = (
+            (frame_now - stub_at) if stub_at else None
+        )
+        self.last_stub_at = None
         # getattr: test doubles build the coordinator with object.__new__ and
         # never run __init__.
         self.frame_seq = int(getattr(self, "frame_seq", 0) or 0) + 1
@@ -596,6 +606,10 @@ class XPengDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             )
         except (TypeError, ValueError):
             self.last_renewal = None
+
+    def note_stub_answer(self) -> None:
+        """Record that the car answered a query with nothing new (asleep)."""
+        self.last_stub_at = time.time()
 
     def set_poll_status(self, **fields: Any) -> None:
         """Record what the pollers are doing.

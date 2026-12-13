@@ -1073,6 +1073,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             hass.async_add_executor_job(mqtt_client.send_query, vin)
 
     mqtt_client.set_state_callback(_on_vehicle_state)
+    # The park analysis counts a wake from a stub-answer as readily as from a
+    # long silence: a stub is the sleeping car's "nothing new", so a full state
+    # right after it is a wake even if the last frame was only minutes ago.
+    mqtt_client.set_stub_callback(coordinator.note_stub_answer)
     # The REST fallback merge happens in the coordinator, so the client's own
     # partial-merge baseline has to be told about it - otherwise the next
     # charge-less partial re-broadcasts the pre-merge snapshot over it.

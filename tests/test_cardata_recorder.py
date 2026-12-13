@@ -72,6 +72,7 @@ class FakeCoordinator:
         self.last_frame_kind = None
         self.last_frame_bytes = None
         self.last_frame_mode = None
+        self.last_frame_since_stub = None
         self.poll_status = {}
 
     def async_add_listener(self, callback):
@@ -79,7 +80,7 @@ class FakeCoordinator:
         return lambda: self._listeners.remove(callback)
 
     def push(self, data, *, age_seconds=0, kind=None, at=None, frame_bytes=None,
-             mode=None, poll_status=None):
+             mode=None, poll_status=None, since_stub=None):
         self.data = data
         self.last_data_timestamp = datetime.now(timezone.utc) - timedelta(seconds=age_seconds)
         if kind is not None:
@@ -88,6 +89,7 @@ class FakeCoordinator:
             self.last_frame_kind = kind
             self.last_frame_bytes = frame_bytes
             self.last_frame_mode = mode
+            self.last_frame_since_stub = since_stub
         if poll_status is not None:
             self.poll_status = dict(poll_status)
         for callback in list(self._listeners):
@@ -190,6 +192,25 @@ class RecorderTest(unittest.IsolatedAsyncioTestCase):
         )
         await self.recorder.async_stop()
         self.assertEqual(self._wakes()[0]["source"], "integration")
+
+    async def test_a_stub_before_the_full_state_makes_a_short_gap_a_wake(self):
+        base = time.time()
+        self.coordinator.push(frame(soc=60), kind="partial", at=base)
+        self.coordinator.push(frame(soc=59), kind="full", at=base + 120,
+                               since_stub=30)
+        await self.recorder.async_stop()
+        wakes = self._wakes()
+        self.assertEqual(len(wakes), 1)
+        self.assertEqual(wakes[0]["gap_s"], 120)
+
+    async def test_a_burst_of_full_states_is_one_wake(self):
+        base = time.time()
+        self.coordinator.push(frame(soc=60), kind="partial", at=base)
+        self.coordinator.push(frame(soc=59), kind="full", at=base + 3600)
+        self.coordinator.push(frame(soc=59), kind="full", at=base + 3810,
+                               since_stub=60)
+        await self.recorder.async_stop()
+        self.assertEqual(len(self._wakes()), 1)
 
     async def test_an_awake_car_that_keeps_talking_is_not_a_wake(self):
         base = time.time()

@@ -530,6 +530,13 @@ def wake_tracking_since(conn: sqlite3.Connection, vin: str) -> int | None:
         return None
 
 
+def last_wake(conn: sqlite3.Connection, vin: str) -> int | None:
+    row = conn.execute(
+        "SELECT MAX(ts) AS ts FROM wakes WHERE vin = ?", (vin,)
+    ).fetchone()
+    return None if row is None or row["ts"] is None else int(row["ts"])
+
+
 def oldest_wake(conn: sqlite3.Connection, vin: str) -> int | None:
     row = conn.execute(
         "SELECT MIN(ts) AS ts FROM wakes WHERE vin = ?", (vin,)
