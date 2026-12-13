@@ -743,7 +743,7 @@
         <div class="row parked-row">
           <div class="row-main">
             <div class="row-title">${esc(stamp(episode.started_at))} · ${esc(duration(episode.seconds))} ${tags.join("")}</div>
-            <div class="row-sub">${missing(episode.soc_start) ? "" : `${esc(num(episode.soc_start))}% → ${esc(num(episode.soc_end))}%`}${missing(episode.drain_kwh) ? "" : ` · ${esc(num(episode.drain_kwh, 2))} kWh`}${untracked ? " · wakes not recorded" : episode.wakes ? ` · ${esc(num(episode.wakes))} wake${episode.wakes === 1 ? "" : "s"}` : ""}${missing(episode.cabin_max_c) ? "" : ` · cabin max ${esc(num(episode.cabin_max_c, 1))} °C`}</div>
+            <div class="row-sub">${missing(episode.soc_start) ? "" : `${esc(num(episode.soc_start))}% → ${esc(num(episode.soc_end))}%`}${missing(episode.drain_kwh) ? "" : ` · ${esc(num(episode.drain_kwh, 2))} kWh`}${episode.wakes ? ` · ${esc(num(episode.wakes))} wake${episode.wakes === 1 ? "" : "s"}` : untracked ? " · wakes not recorded" : ""}${missing(episode.cabin_max_c) ? "" : ` · cabin max ${esc(num(episode.cabin_max_c, 1))} °C`}</div>
           </div>
           <div class="row-side">
             <div class="row-value">${num(episode.rate_pct_per_day, 2)} <small>%/day</small></div>

@@ -480,11 +480,11 @@ class ParkedWakeAnalyticsTest(unittest.TestCase):
         self.assertEqual(days["2026-12-02"]["wakes"], 1)
 
     def test_the_rate_ignores_parks_that_predate_wake_recording(self):
-        since = DEC1 + 40 * 3600
+        since = DEC1 + 30 * 3600
         episodes = [
             episode(DEC1, 20, 4.0),
-            episode(DEC1 + 40 * 3600, 10, 1.0, wakes=2,
-                    wake_times=[DEC1 + 40 * 3600 + 60, DEC1 + 45 * 3600]),
+            episode(DEC1 + 30 * 3600, 20, 1.0, wakes=2,
+                    wake_times=[DEC1 + 30 * 3600 + 60, DEC1 + 45 * 3600]),
         ]
         payload = analytics.parked_drain(
             vin=VIN, name=None, usable_kwh=CAPACITY, episodes=episodes,
@@ -494,8 +494,20 @@ class ParkedWakeAnalyticsTest(unittest.TestCase):
             now=datetime(2026, 12, 3, 12, tzinfo=TZ), tz=TZ,
         )
         self.assertEqual(payload["totals"]["wakes"], 2)
-        self.assertAlmostEqual(payload["totals"]["wakes_hours"], 10.0, places=1)
-        self.assertAlmostEqual(payload["totals"]["wakes_per_day"], 4.8, places=2)
+        self.assertAlmostEqual(payload["totals"]["wakes_hours"], 20.0, places=1)
+        self.assertAlmostEqual(payload["totals"]["wakes_per_day"], 2.4, places=2)
+
+    def test_a_rate_needs_most_of_a_day_of_watched_park_time(self):
+        payload = analytics.parked_drain(
+            vin=VIN, name=None, usable_kwh=CAPACITY,
+            episodes=[episode(DEC1, 5, 1.0, wakes=1, wake_times=[DEC1 + 60])],
+            last_sample=None, rate=None, currency="AUD",
+            first_day="2026-12-01", last_day="2026-12-02",
+            signals_since=DEC1, wakes_since=DEC1,
+            now=datetime(2026, 12, 2, 12, tzinfo=TZ), tz=TZ,
+        )
+        self.assertEqual(payload["totals"]["wakes"], 1)
+        self.assertIsNone(payload["totals"]["wakes_per_day"])
 
     def test_wake_note_says_so_when_none_are_recorded(self):
         payload = self._payload([episode(DEC1, 8, 1.0)])

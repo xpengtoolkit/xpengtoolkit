@@ -377,6 +377,10 @@ PARKED_CONDITIONS: tuple[tuple[str, str], ...] = (
     ("keep_warm", "Battery preheating"),
 )
 
+#: A wake rate needs most of a day of watched park time. Two hours of it and one
+#: wake reads as 12 a day, which is true and useless.
+WAKE_RATE_MIN_HOURS = 12.0
+
 #: A comparison needs both sides to be more than one session and a good part of
 #: a day, or the "rate" is one parked evening and a rounding error.
 PARKED_MIN_CONDITION_HOURS = 12.0
@@ -611,7 +615,7 @@ def parked_drain(
     totals["wakes_hours"] = round(tracked_seconds / 3600, 1)
     totals["wakes_per_day"] = (
         round(total_wakes / (tracked_seconds / 3600) * 24, 2)
-        if tracked_seconds > 0 else None
+        if tracked_seconds >= WAKE_RATE_MIN_HOURS * 3600 else None
     )
     totals["drain_kwh_per_wake"] = (
         round(totals["drain_kwh"] / total_wakes, 3)

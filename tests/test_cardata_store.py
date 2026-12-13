@@ -74,12 +74,15 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(held[0]["source"], "integration", "the first row wins")
         self.assertEqual(held[0]["gap_s"], 8400)
 
-    def test_wake_tracking_since_is_the_install_time_until_a_wake(self):
+    def test_wake_tracking_since_stays_at_the_install_time_after_a_wake(self):
         with store.opened(self.path) as conn:
             since = store.wake_tracking_since(conn, VIN)
             self.assertIsNotNone(since, "a fresh store dates its wake recording")
             store.insert_wakes(conn, [{"vin": VIN, "ts": since + 100, "kind": "full"}])
-            self.assertEqual(store.wake_tracking_since(conn, VIN), since + 100)
+            self.assertEqual(
+                store.wake_tracking_since(conn, VIN), since,
+                "the first wake must not move the start of the watched window",
+            )
 
     def test_pruning_removes_old_wakes(self):
         with store.opened(self.path) as conn:

@@ -519,15 +519,18 @@ def wake_count(conn: sqlite3.Connection, vin: str) -> int:
 
 
 def wake_tracking_since(conn: sqlite3.Connection, vin: str) -> int | None:
-    """When wake recording started for this store: first row, else install."""
-    oldest = oldest_wake(conn, vin)
-    if oldest is not None:
-        return oldest
+    """When wake recording started for this store.
+
+    The install time, not the first wake: the first wake can arrive days later,
+    and using it would claim the hours before it were watched and found quiet.
+    """
     raw = get_meta(conn, "wakes_since")
     try:
-        return int(raw) if raw else None
+        if raw:
+            return int(raw)
     except ValueError:
-        return None
+        pass
+    return oldest_wake(conn, vin)
 
 
 def last_wake(conn: sqlite3.Connection, vin: str) -> int | None:
