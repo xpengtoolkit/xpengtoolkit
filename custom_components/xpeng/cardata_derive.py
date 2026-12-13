@@ -379,10 +379,12 @@ def wake_row(
 ) -> dict[str, Any] | None:
     """One wake row for a frame, or None when the frame does not prove a wake.
 
-    The evidence is a full state after at least ``WAKE_GAP_SECONDS`` of silence.
-    Everything else is a partial (the car was already awake), a stub (never gets
-    this far) or a moving/charging car, which is not parked and whose drain is
-    already accounted for elsewhere.
+    The evidence is a full state after at least ``WAKE_GAP_SECONDS`` of silence,
+    where the silence is measured from the previous *full* state: a wake begins
+    with a short ack (a 283 B partial) about a second before the full state, and
+    that ack must not shrink the gap to nothing. A recent stub stands in for the
+    silence, because it is a sleeping car's answer. Everything else is a partial
+    (the car was already awake) or a moving/charging car, which is not parked.
 
     ``source`` is the useful half: a full state that follows a force-upload this
     integration sent is a wake we asked for, and one that does not is the car

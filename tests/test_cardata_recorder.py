@@ -172,7 +172,8 @@ class RecorderTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_full_state_after_a_quiet_gap_is_a_wake(self):
         base = time.time()
-        self.coordinator.push(frame(soc=60), kind="partial", at=base)
+        # The first full state after a start seeds the gap; it is not a wake.
+        self.coordinator.push(frame(soc=60), kind="full", at=base)
         self.coordinator.push(frame(soc=59), kind="full", at=base + 3600,
                                frame_bytes=4909, mode=1)
         await self.recorder.async_stop()
@@ -184,7 +185,7 @@ class RecorderTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_force_upload_just_before_the_wake_is_credited(self):
         base = time.time()
-        self.coordinator.push(frame(soc=60), kind="partial", at=base)
+        self.coordinator.push(frame(soc=60), kind="full", at=base)
         self.coordinator.push(
             frame(soc=59), kind="full", at=base + 3600,
             poll_status={"last_query_kind": "force_upload",
@@ -195,7 +196,7 @@ class RecorderTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_stub_before_the_full_state_makes_a_short_gap_a_wake(self):
         base = time.time()
-        self.coordinator.push(frame(soc=60), kind="partial", at=base)
+        self.coordinator.push(frame(soc=60), kind="full", at=base)
         self.coordinator.push(frame(soc=59), kind="full", at=base + 120,
                                since_stub=30)
         await self.recorder.async_stop()
@@ -203,9 +204,22 @@ class RecorderTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(wakes), 1)
         self.assertEqual(wakes[0]["gap_s"], 120)
 
+    async def test_the_wake_ack_does_not_hide_the_wake_it_precedes(self):
+        # Measured 2026-12-13: the car answers the wake command with a short ack
+        # (a 283 B partial) and the full state a second later. The gap is the
+        # time since the last *full* state, so that ack cannot reset it to 1 s.
+        base = time.time()
+        self.coordinator.push(frame(soc=60), kind="full", at=base)
+        self.coordinator.push(frame(soc=60), kind="partial", at=base + 1200)
+        self.coordinator.push(frame(soc=59), kind="full", at=base + 1201)
+        await self.recorder.async_stop()
+        wakes = self._wakes()
+        self.assertEqual(len(wakes), 1)
+        self.assertEqual(wakes[0]["gap_s"], 1201)
+
     async def test_a_burst_of_full_states_is_one_wake(self):
         base = time.time()
-        self.coordinator.push(frame(soc=60), kind="partial", at=base)
+        self.coordinator.push(frame(soc=60), kind="full", at=base)
         self.coordinator.push(frame(soc=59), kind="full", at=base + 3600)
         self.coordinator.push(frame(soc=59), kind="full", at=base + 3810,
                                since_stub=60)

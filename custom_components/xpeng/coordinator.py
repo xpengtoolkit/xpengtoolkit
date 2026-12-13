@@ -543,11 +543,14 @@ class XPengDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._last_full_data = data
         frame_now = time.time()
         stub_at = getattr(self, "last_stub_at", None)
-        # A frame means the car is talking, so a stub before it is spent.
         self.last_frame_since_stub = (
             (frame_now - stub_at) if stub_at else None
         )
-        self.last_stub_at = None
+        # Only a full state spends the stub. A wake arrives as a short ack
+        # (partial) about a second before the full state; clearing the marker on
+        # that ack would throw away the proof that the car was asleep until now.
+        if frame_kind == "full":
+            self.last_stub_at = None
         # getattr: test doubles build the coordinator with object.__new__ and
         # never run __init__.
         self.frame_seq = int(getattr(self, "frame_seq", 0) or 0) + 1

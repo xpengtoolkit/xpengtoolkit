@@ -102,6 +102,10 @@ class CardataRecorder:
         )
         self._last_frame_seq = 0
         self._last_frame_at: float | None = None
+        #: When the last full state arrived. The quiet gap is measured from this,
+        #: never from a stub-class ack: a sleeping car answers with those, and a
+        #: wake begins with one (the ack, then the full state a second later).
+        self._last_full_at: float | None = None
         self._last_wake_ts: int | None = None
         self._wakes_written = 0
         self._dropped = 0
@@ -154,10 +158,11 @@ class CardataRecorder:
             self._last_stored_ts = int(last["ts"])
         # Keeps a restart from counting the same wake twice.
         self._last_wake_ts = last_wake
-        # A wake is measured against the previous frame, and a restart has none.
-        # Counting from now means the first frame after a reload can never be
-        # mistaken for one; the gap a real wake needs is longer than a reload.
+        # A wake is measured against the previous full state, and a restart has
+        # none. Counting from now means the first frame after a reload can never
+        # be mistaken for one; the gap a real wake needs is longer than a reload.
         self._last_frame_at = time.time()
+        self._last_full_at = None
 
     # ── the hot path ───────────────────────────────────────
 
@@ -216,14 +221,16 @@ class CardataRecorder:
         seq = int(getattr(coordinator, "frame_seq", 0) or 0)
         if frame_at is None or seq == self._last_frame_seq:
             return
-        previous = self._last_frame_at
+        previous = self._last_full_at
         self._last_frame_seq = seq
         self._last_frame_at = float(frame_at)
+        kind = getattr(coordinator, "last_frame_kind", None)
+        if kind == "full":
+            self._last_full_at = float(frame_at)
         if previous is None:
             return
         status = getattr(coordinator, "poll_status", None) or {}
         query_at = status.get("last_query_at")
-        kind = getattr(coordinator, "last_frame_kind", None)
         row = cardata_derive.wake_row(
             previous,
             int(frame_at),
@@ -240,14 +247,11 @@ class CardataRecorder:
             # A full state while parked that did not count is worth a line: it
             # is either a burst (cooldown) or a wake the rule was too strict for.
             if kind == "full" and cardata_derive.is_parked_sample(sample):
+                stub_age = getattr(coordinator, "last_frame_since_stub", None)
                 _LOGGER.info(
-                    "Wake check: full state after %.0fs (stub %ss ago) — not a wake",
+                    "Wake check: full state after %.0fs (stub %s) — not a wake",
                     float(frame_at) - float(previous),
-                    (
-                        f"{getattr(coordinator, 'last_frame_since_stub', 0):.0f}"
-                        if getattr(coordinator, "last_frame_since_stub", None)
-                        is not None else "none",
-                    ),
+                    f"{stub_age:.0f}s ago" if stub_age is not None else "none",
                 )
             return
         self._last_wake_ts = row["ts"]
