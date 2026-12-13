@@ -9,6 +9,21 @@
 (() => {
   const ENDPOINT = "xpeng/cardata";
 
+  // Basemap. Esri's street tiles: no key, and they answer whatever user agent a
+  // panel or an app's WebView sends. openstreetmap.org's own tile server does
+  // not: it answers non-browser clients with a 403 "Access blocked - not
+  // following tile usage policy" tile (reported 2026-12-13 on the route page),
+  // which is their policy working as intended - the volunteer servers are not
+  // for apps. This is the panel's only network dependency; point TILE_URL at
+  // another raster source to change it ({z}/{y}/{x} order here, not {z}/{x}/{y}).
+  const TILE_URL =
+    "https://server.arcgisonline.com/ArcGIS/rest/services/" +
+    "World_Street_Map/MapServer/tile/{z}/{y}/{x}";
+  const TILE_ATTRIBUTION =
+    'Tiles &copy; <a href="https://www.esri.com/">Esri</a> &mdash; Esri, HERE, ' +
+    'Garmin, &copy; <a href="https://www.openstreetmap.org/copyright">' +
+    'OpenStreetMap</a> contributors';
+
   const TABS = [
     ["overview", "Overview"],
     ["trips", "Trips"],
@@ -1068,9 +1083,9 @@
             zoomControl: true,
             attributionControl: true,
           });
-          window.L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+          window.L.tileLayer(TILE_URL, {
             maxZoom: 19,
-            attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+            attribution: TILE_ATTRIBUTION,
           }).addTo(map);
           window.L.polyline(points, {
             color: "#4f46e5", weight: 4, opacity: 0.9, lineJoin: "round",

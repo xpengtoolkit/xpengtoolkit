@@ -162,10 +162,16 @@ the EVConduit pipeline uses (current is negative into the pack, charging is
 `origin = export` and a `export:` id derived from its start instant, so
 re-importing an overlapping rolling window replaces rather than duplicates.
 
-**Maps.** A trip detail page draws the recorded positions on an OpenStreetMap
-map (Leaflet, bundled with the integration; tiles are fetched from
-openstreetmap.org, so the browser needs internet). Start and end are marked, and
-the page falls back to a plain SVG route if the map cannot load.
+**Maps.** A trip detail page draws the recorded positions on a map (Leaflet,
+bundled with the integration; tiles come from Esri's street basemap, so the
+browser needs internet). Start and end are marked, and the page falls back to a
+plain SVG route if the map cannot load. The tiles are deliberately not taken
+from openstreetmap.org's own tile server: its usage policy does not allow an app
+to use it as a default, and it answers non-browser clients with a 403 "Access
+blocked — not following tile usage policy" tile. `TILE_URL` at the top of
+`www/cardata-panel.js` is the one line to change to use a different raster
+source (mind the `{z}/{y}/{x}` order: Esri's path is not the usual
+`{z}/{x}/{y}`).
 
 **Automatic pull from EVConduit.** If the exports are also in an EVConduit
 account, paste its profile API key (the one the EVConduit integration uses) on

@@ -54,6 +54,28 @@ class _Hass:
         return fn(*args)
 
 
+PANEL_JS = PANEL_PATH.parent / "www" / "cardata-panel.js"
+
+
+class BasemapTests(unittest.TestCase):
+    """The map must not default to a tile server that blocks embedded apps."""
+
+    def test_the_osm_tile_server_is_not_the_default(self):
+        # Measured 2026-12-13: the route page showed "Access blocked - not
+        # following tile usage policy" from tile.openstreetmap.org. Their policy
+        # does not allow shipping it as an app's default tile source.
+        source = PANEL_JS.read_text()
+        self.assertNotIn("tile.openstreetmap.org", source)
+        self.assertIn("server.arcgisonline.com", source)
+
+    def test_the_basemap_carries_its_attribution(self):
+        # A licence condition, not decoration: OSM data needs its credit, and
+        # CARTO's basemap needs theirs.
+        source = PANEL_JS.read_text()
+        self.assertIn("openstreetmap.org/copyright", source)
+        self.assertIn("esri.com", source)
+
+
 class PanelLifecycleTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.calls = {"register": 0, "remove": 0}
