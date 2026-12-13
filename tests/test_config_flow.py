@@ -123,6 +123,11 @@ def _install_ha_stubs():
     selector.SelectSelector = _sel
     selector.SelectSelectorConfig = _sel
     selector.SelectSelectorMode = types.SimpleNamespace(DROPDOWN="dropdown")
+    # 0.7.8's EVConduit fields made config_flow import this; without it the stub
+    # fails the whole module in CI before a single flow runs.
+    selector.TextSelectorType = types.SimpleNamespace(
+        TEXT="text", URL="url", PASSWORD="password", EMAIL="email", SEARCH="search"
+    )
 
     sys.modules["homeassistant"] = ha
     sys.modules["homeassistant.config_entries"] = ce
