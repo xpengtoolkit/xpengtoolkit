@@ -226,6 +226,27 @@ class RecorderTest(unittest.IsolatedAsyncioTestCase):
         await self.recorder.async_stop()
         self.assertEqual(len(self._wakes()), 1)
 
+    async def test_a_restart_continues_the_gap_from_the_setup_frame(self):
+        # Measured 2026-12-13: the cold-start full state lands before the
+        # recorder starts, so the first manual wake after a restart had no
+        # previous full state and was silently dropped.
+        base = time.time() - 7200
+        self.coordinator.frame_seq = 1
+        self.coordinator.last_frame_at = base
+        self.coordinator.last_frame_kind = "full"
+        await self.recorder.async_stop()
+        self.recorder = recorder_module.CardataRecorder(
+            hass=FakeHass(), vin=VIN, coordinator=self.coordinator,
+            store_path=self.path, capacity_kwh=87.5, timezone_obj=timezone.utc,
+            rate=0.30, currency="AUD", name="G6",
+        )
+        await self.recorder.async_start()
+        self.coordinator.push(frame(soc=59), kind="full", at=base + 1200)
+        await self.recorder.async_stop()
+        wakes = self._wakes()
+        self.assertEqual(len(wakes), 1)
+        self.assertEqual(wakes[0]["gap_s"], 1200)
+
     async def test_an_awake_car_that_keeps_talking_is_not_a_wake(self):
         base = time.time()
         self.coordinator.push(frame(soc=60), kind="full", at=base)

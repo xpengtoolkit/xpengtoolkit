@@ -122,6 +122,7 @@ class CardataRecorder:
         self._remove_listener = self.coordinator.async_add_listener(
             self._on_coordinator_update
         )
+        self._seed_from_coordinator()
         self._thread = threading.Thread(
             target=self._run, name=f"xpeng-cardata-{self.vin}", daemon=True
         )
@@ -143,6 +144,22 @@ class CardataRecorder:
             "XPENG cardata recorder stopped for %s (%s rows written)",
             self.vin, self._written,
         )
+
+    def _seed_from_coordinator(self) -> None:
+        """Continue the quiet gap from the frame the setup already accepted.
+
+        The cold-start force-upload lands seconds before this recorder exists
+        (measured 2026-12-13: full state 11:59:23, recorder started 11:59:34),
+        so without this the first manual wake after a restart has no previous
+        full state and is silently not a wake.
+        """
+        frame_at = getattr(self.coordinator, "last_frame_at", None)
+        if frame_at is None:
+            return
+        self._last_frame_at = float(frame_at)
+        self._last_frame_seq = int(getattr(self.coordinator, "frame_seq", 0) or 0)
+        if getattr(self.coordinator, "last_frame_kind", None) == "full":
+            self._last_full_at = float(frame_at)
 
     def _prepare(self) -> None:
         """Open the file and restore the throttle state from the last row."""
@@ -228,6 +245,14 @@ class CardataRecorder:
         if kind == "full":
             self._last_full_at = float(frame_at)
         if previous is None:
+            if kind == "full" and cardata_derive.is_parked_sample(sample):
+                _LOGGER.info(
+                    "Wake check: first full state since start — seeds the quiet "
+                    "gap at %s",
+                    datetime.fromtimestamp(float(frame_at), self.tz).isoformat(
+                        timespec="seconds"
+                    ),
+                )
             return
         status = getattr(coordinator, "poll_status", None) or {}
         query_at = status.get("last_query_at")
