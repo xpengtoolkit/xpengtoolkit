@@ -37,7 +37,7 @@ from contextlib import contextmanager
 from typing import Any, Iterable, Iterator, Sequence
 
 #: Bumped when a change needs new DDL. Existing files are migrated forward.
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 #: Seconds a reader waits on a writer before giving up. A batch insert is small
 #: and frequent, so anything beyond this means a real problem worth raising.
@@ -230,7 +230,8 @@ SAMPLE_COLUMNS: tuple[str, ...] = (
     "vin", "ts", "soc", "range_km", "odometer_km", "speed_kmh", "power_kw",
     "lat", "lon", "heading", "charging", "plugged", "shift", "xguard",
     "trunk_power", "hvac", "hvac_kind", "keep_warm", "cabin_c", "outside_c",
-    "tyre_fl", "tyre_fr", "tyre_rl", "tyre_rr", "source",
+    "tyre_fl", "tyre_fr", "tyre_rl", "tyre_rr",
+    "charge_usage_kwh", "charge_added_range_km", "charge_time_ms", "source",
 )
 
 
@@ -322,16 +323,6 @@ def _upgrade(conn: sqlite3.Connection, from_version: int) -> None:
         except sqlite3.OperationalError:
             pass
     if from_version < 5:
-        for statement in (
-            "ALTER TABLE samples ADD COLUMN charge_usage_kwh REAL",
-            "ALTER TABLE samples ADD COLUMN charge_added_range_km REAL",
-            "ALTER TABLE samples ADD COLUMN charge_time_ms REAL",
-        ):
-            try:
-                conn.execute(statement)
-            except sqlite3.OperationalError:
-                pass
-    if from_version < 5:
         # Parked-drain causes. A store written before schema 5 keeps every row
         # it had; the new columns stay NULL, which the analysis reads as "not
         # reported" rather than "off".
@@ -341,6 +332,18 @@ def _upgrade(conn: sqlite3.Connection, from_version: int) -> None:
             "ALTER TABLE samples ADD COLUMN hvac INTEGER",
             "ALTER TABLE samples ADD COLUMN hvac_kind TEXT",
             "ALTER TABLE samples ADD COLUMN keep_warm INTEGER",
+        ):
+            try:
+                conn.execute(statement)
+            except sqlite3.OperationalError:
+                pass
+    if from_version < 7:
+        # The car's last-charge statistics. Schema 6 predates them; a database
+        # that reached 6 without this deploy still needs the columns.
+        for statement in (
+            "ALTER TABLE samples ADD COLUMN charge_usage_kwh REAL",
+            "ALTER TABLE samples ADD COLUMN charge_added_range_km REAL",
+            "ALTER TABLE samples ADD COLUMN charge_time_ms REAL",
         ):
             try:
                 conn.execute(statement)
