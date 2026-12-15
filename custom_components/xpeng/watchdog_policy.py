@@ -167,7 +167,9 @@ def should_escalate_moving(
     only when they should be:
 
     * the caller's staleness bound still applies - motion is a reason to skip the
-      12 h budget, not the 30 minute patience;
+      12 h budget, not `MOTION_ESCALATE_AFTER_SECONDS` (five minutes: a moving car
+      is awake, and the REST widget only reports motion once the stream has been
+      quiet long enough);
     * the motion must be *newer than the last escalation*, so one episode of
       motion buys one wake rather than one per watchdog tick, and a fanout that
       stays wedged cannot keep escalating on the same old evidence;
