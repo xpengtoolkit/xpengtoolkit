@@ -399,6 +399,21 @@ class CardataRecorder:
             charges, curves = cardata_derive.segment_charges(
                 samples, capacity_kwh=self.capacity_kwh
             )
+            # A measured export charge is canonical. Do not recreate the live
+            # estimate for a session the export already describes.
+            exported = cardata_store.export_charges_overlapping(
+                conn, self.vin, start, end
+            )
+            if exported:
+                charges = [
+                    charge
+                    for charge in charges
+                    if not cardata_store.charge_superseded_by_export(charge, exported)
+                ]
+                curves = {
+                    key: value for key, value in curves.items()
+                    if key in {charge["id"] for charge in charges}
+                }
             cardata_store.replace_trips(conn, self.vin, start, end, trips, tracks)
             cardata_store.replace_charges(conn, self.vin, start, end, charges, curves)
 

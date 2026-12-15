@@ -701,6 +701,67 @@ def upsert_export_trips(conn: sqlite3.Connection, rows: Sequence[dict[str, Any]]
     return len(rows)
 
 
+def charge_superseded_by_export(
+    live: Mapping[str, Any], exports: Iterable[Mapping[str, Any]]
+) -> bool:
+    """True when a measured export charge covers a live charge's session.
+
+    The live recorder derives a charge from the app's state of charge, which can
+    lag or be recalibrated mid-session (a Tesla receipt can disagree with it by
+    a large factor). An XPENG export has the 1 Hz pack energy and charger input,
+    so for the same session it is the better row. A partial export - a charge
+    that straddles the export's cutoff - does not cover the live session.
+    """
+    live_start, live_end = int(live["started_at"]), int(live["ended_at"])
+    live_duration = live_end - live_start
+    if live_duration <= 0:
+        return False
+    for export in exports:
+        overlap = min(live_end, int(export["ended_at"])) - max(
+            live_start, int(export["started_at"])
+        )
+        if overlap >= 0.9 * live_duration:
+            return True
+    return False
+
+
+def export_charges_overlapping(
+    conn: sqlite3.Connection, vin: str, start: int, end: int
+) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT * FROM charges WHERE vin = ? AND origin = 'export' "
+        "AND started_at < ? AND ended_at > ?",
+        (vin, end, start),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def delete_superseded_live_charges(
+    conn: sqlite3.Connection, vin: str, export_rows: Sequence[Mapping[str, Any]]
+) -> int:
+    """Drop live charges that a just-imported export charge now covers."""
+    if not export_rows:
+        return 0
+    start = min(int(row["started_at"]) for row in export_rows)
+    end = max(int(row["ended_at"]) for row in export_rows)
+    rows = conn.execute(
+        "SELECT * FROM charges WHERE vin = ? AND origin = 'live' "
+        "AND started_at < ? AND ended_at > ?",
+        (vin, end, start),
+    ).fetchall()
+    ids = [
+        row["id"]
+        for row in rows
+        if charge_superseded_by_export(dict(row), export_rows)
+    ]
+    if ids:
+        conn.executemany("DELETE FROM charges WHERE id = ?", [(i,) for i in ids])
+        conn.executemany(
+            "DELETE FROM charge_points WHERE charge_id = ?", [(i,) for i in ids]
+        )
+    return len(ids)
+
+
 def upsert_export_charges(
     conn: sqlite3.Connection,
     rows: Sequence[dict[str, Any]],

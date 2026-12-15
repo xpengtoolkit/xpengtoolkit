@@ -311,17 +311,26 @@ def import_zip(
             row = charge_row(charge, vin)
             if row is None:
                 skipped += 1
-            elif not _before_live(row, live_since):
-                skipped += 1
             elif float(row["energy_kwh"] or 0.0) < MIN_IMPORT_CHARGE_KWH:
                 skipped += 1
             else:
+                # A measured charge imported after a live session is better
+                # than the app's lagging state of charge, so it supersedes the
+                # live row instead of being skipped at the live boundary.
                 _remove_near(conn, "charges", vin, row["started_at"])
                 charge_rows.append(row)
                 curves[row["id"]] = charge_curve(charge, row)
 
         cardata_store.upsert_export_trips(conn, trip_rows)
         cardata_store.upsert_export_charges(conn, charge_rows, curves)
+        superseded = cardata_store.delete_superseded_live_charges(
+            conn, vin, charge_rows
+        )
+        if superseded:
+            _LOGGER.info(
+                "XPENG cardata: %s measured export charge(s) replaced live estimates",
+                superseded,
+            )
         # Release the write transaction before the archive pass: that pass
         # streams a 500 MB CSV and must not hold the recorder's writer out.
         conn.commit()

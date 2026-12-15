@@ -173,6 +173,15 @@ blocked — not following tile usage policy" tile. `TILE_URL` at the top of
 source (mind the `{z}/{y}/{x}` order: Esri's path is not the usual
 `{z}/{x}/{y}`).
 
+**Measured exports supersede live estimates.** A live charge is derived from the
+app's state of charge, which can lag or recalibrate mid-session (a Tesla
+Supercharger receipt can be far above it). The XPENG export has the 1 Hz pack
+energy and charger input, so when an export charge overlaps a live charge it
+replaces it rather than being skipped at the live boundary. The charge page then
+shows both figures: **Energy** (what reached the battery) and **Charger drew**
+(`energy_input_kwh`, which matches the charging receipt). The export for a day
+arrives T-1.
+
 **Automatic pull from EVConduit.** If the exports are also in an EVConduit
 account, paste its profile API key (the one the EVConduit integration uses) on
 the Backfill tab, set the base URL and tick auto-pull. Every six hours the

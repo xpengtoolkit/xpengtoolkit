@@ -87,6 +87,12 @@ on the **Backfill** tab. The importer:
 Every remaining CSV column is archived at one row per minute per dataset, in
 addition to the derived trips and charges.
 
+An export charge is measured from the car's 1 Hz data. When it covers a charge
+that was also recorded live, the export replaces the live estimate: **Energy** is
+what reached the battery and **Charger drew** is what the charger supplied, which
+is the figure on a charging receipt. The export for a day arrives T-1, so a
+charge recorded live today is corrected when that day's file is imported.
+
 ### Automatic pull from EVConduit
 
 If your exports are also stored in an [EVConduit](https://evconduit.com) account,
