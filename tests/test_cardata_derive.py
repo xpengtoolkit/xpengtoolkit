@@ -250,6 +250,86 @@ class TripTest(unittest.TestCase):
         self.assertAlmostEqual(trips[0]["distance_km"], 50.0, places=3)
 
 
+class PolledDriveTest(unittest.TestCase):
+    """Issue #48: a drive seen only through REST polling is still a trip.
+
+    Reported 2026-12-15 on a G6: the odometer went 14 784 -> 15 092 km (308 km)
+    while the panel showed 91 km in three trips. The missing 217 km were exactly
+    the stretches where the odometer advanced in ~5-minute steps with speed 0
+    and the gear at P - everything ``is_moving`` reads said parked. The
+    odometer evidence is the same one the integration already trusts for the
+    watchdog; it is now what starts and continues a trip.
+    """
+
+    def test_a_polled_drive_becomes_a_trip_with_odometer_distance(self):
+        rows = [
+            parked(0, odo=14784.0, soc=80),
+            parked(300, odo=14789.0, soc=79),
+            parked(600, odo=14795.0, soc=78),
+            parked(900, odo=14801.0, soc=77),
+        ]
+        trips, tracks = derive.segment_trips(rows, capacity_kwh=80.0)
+        self.assertEqual(len(trips), 1)
+        trip = trips[0]
+        self.assertEqual(trip["distance_km"], 17.0)
+        self.assertEqual(trip["started_at"], 0)
+        self.assertEqual(trip["ended_at"], 900)
+        self.assertEqual(trip["soc_start"], 80)
+        self.assertEqual(trip["soc_end"], 77)
+        self.assertEqual(trip["moving_s"], 900)
+        self.assertIsNotNone(trip["avg_speed_kmh"])
+        self.assertEqual(len(tracks[trip["id"]]), 4)
+
+    def test_a_parked_car_does_not_become_a_trip(self):
+        rows = [parked(0, odo=14784.0, soc=80), parked(300, odo=14784.0, soc=80),
+                parked(600, odo=14784.0, soc=80)]
+        trips, _ = derive.segment_trips(rows)
+        self.assertEqual(trips, [])
+
+    def test_an_odometer_that_went_backwards_is_not_a_drive(self):
+        """A replayed older snapshot must not start or extend a trip."""
+        rows = [parked(0, odo=14801.0, soc=80), parked(300, odo=14795.0, soc=80),
+                parked(600, odo=14789.0, soc=80)]
+        trips, _ = derive.segment_trips(rows)
+        self.assertEqual(trips, [])
+
+    def test_a_stop_inside_the_gap_does_not_split_the_drive(self):
+        rows = [parked(0, odo=14784.0, soc=80), parked(300, odo=14789.0, soc=79),
+                parked(400, odo=14789.0, soc=79), parked(700, odo=14795.0, soc=78)]
+        trips, _ = derive.segment_trips(rows)
+        self.assertEqual(len(trips), 1)
+        self.assertEqual(trips[0]["distance_km"], 11.0)
+        # The stopped sample is not part of the run, so the whole interval the
+        # odometer step spans (300 -> 700) is attributed to moving time - the
+        # same way the existing drive logic attributes a gap. The distance is
+        # exact; only the average-speed denominator carries that small error.
+        self.assertEqual(trips[0]["moving_s"], 700)
+
+    def test_a_long_gap_between_polls_splits_two_drives(self):
+        rows = [parked(0, odo=14784.0, soc=80), parked(300, odo=14789.0, soc=79),
+                parked(3000, odo=14810.0, soc=76), parked(3300, odo=14815.0, soc=75)]
+        trips, _ = derive.segment_trips(rows)
+        self.assertEqual(len(trips), 2)
+        self.assertEqual([trip["distance_km"] for trip in trips], [5.0, 5.0])
+
+    def test_a_charging_sample_is_never_a_drive(self):
+        """A charge with a changed odometer stays a charge, not a trip."""
+        rows = [parked(0, odo=14800.0, soc=41),
+                charging(60, soc=42.0, power=7.0, odo=14805.0),
+                charging(120, soc=43.0, power=7.0, odo=14810.0)]
+        trips, _ = derive.segment_trips(rows)
+        self.assertEqual(trips, [])
+        charges, _ = derive.segment_charges(rows, capacity_kwh=80.0)
+        self.assertEqual(len(charges), 1)
+
+    def test_a_speed_driven_trip_still_works_next_to_a_polled_one(self):
+        rows = [moving(0, odo=100.0, soc=80), moving(300, odo=103.0, soc=79),
+                parked(2000, odo=120.0, soc=75), parked(2300, odo=125.0, soc=74)]
+        trips, _ = derive.segment_trips(rows, capacity_kwh=80.0)
+        self.assertEqual(len(trips), 2)
+        self.assertEqual([trip["distance_km"] for trip in trips], [3.0, 5.0])
+
+
 class ChargeTest(unittest.TestCase):
     def test_a_charge_uses_the_soc_estimate_and_flags_dc(self):
         rows = [charging(0, soc=40, power=25.0), charging(600, soc=50, power=24.0),

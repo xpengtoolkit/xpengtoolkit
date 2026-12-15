@@ -27,6 +27,9 @@ Segmentation rules
 ------------------
 A trip is a run of moving samples; two runs separated by less than
 ``TRIP_GAP_SECONDS`` are one trip because a red light is not the end of a drive.
+A sample also counts as moving when the odometer advanced since the previous one,
+so a drive seen only through REST polling (speed 0, gear P, the odometer in
+5-minute steps - issue #48) is still a trip.
 A charge is a run of charging samples, merged across the same kind of gap: a
 cloud hiccup or a brief power dip is not a second session.
 """
@@ -311,6 +314,35 @@ def is_moving(sample: Mapping[str, Any]) -> bool:
     if speed is not None and speed >= MOVING_SPEED_KMH:
         return True
     return sample.get("shift") in ("D", "R", "N")
+
+
+def odometer_advanced(
+    previous: Mapping[str, Any] | None, current: Mapping[str, Any]
+) -> bool:
+    """Whether the odometer moved forward between two samples.
+
+    A drive the push stream never described is still a drive: when the fan-out
+    is wedged the REST fallback delivers the odometer every few minutes, with no
+    speed and the gear left at P. ``is_moving`` cannot see that, and issue #48
+    (2026-12-15) is what it cost: 308 km on the odometer against 91 km of trips.
+    An advance of at least ``MOVING_ODOMETER_KM`` between two samples is the
+    same odometer evidence the integration already trusts for the watchdog
+    (``drive_evidence.rest_motion_evidence``).
+
+    Both sides must be known, the step must be forward, and a charging sample
+    is never a drive. A tiny step is not used: the odometer is whole kilometres.
+    """
+    if (
+        previous is None
+        or previous.get("charging")
+        or current.get("charging")
+    ):
+        return False
+    before = _number(previous.get("odometer_km"))
+    after = _number(current.get("odometer_km"))
+    if before is None or after is None:
+        return False
+    return after - before >= MOVING_ODOMETER_KM
 
 
 def activity(sample: Mapping[str, Any]) -> str:
@@ -709,8 +741,12 @@ def segment_trips(
         moving_s = 0
         for previous, current in zip(rows, rows[1:]):
             speed = _number(current.get("speed_kmh"))
-            if speed is not None and speed >= MOVING_SPEED_KMH:
-                moving_s += int(current["ts"]) - int(previous["ts"])
+            if (
+                (speed is not None and speed >= MOVING_SPEED_KMH)
+                or odometer_advanced(previous, current)
+            ):
+                if not current.get("charging"):
+                    moving_s += int(current["ts"]) - int(previous["ts"])
 
         soc_start = next((_number(r.get("soc")) for r in rows if _number(r.get("soc")) is not None), None)
         soc_end = next((_number(r.get("soc")) for r in reversed(rows) if _number(r.get("soc")) is not None), None)
@@ -754,8 +790,19 @@ def segment_trips(
             for row in _downsample(rows, "track")
         ]
 
+    previous: Mapping[str, Any] | None = None
     for sample in samples:
-        if is_moving(sample):
+        moving = is_moving(sample)
+        if not moving and odometer_advanced(previous, sample):
+            # Issue #48: a polled drive. Speed and gear say parked, but the
+            # odometer moved between the two samples - the car was driving and
+            # the push stream never said so. Treat it as a moving sample, and
+            # take the sample before it as the trip's start so the distance is
+            # counted from where the odometer was.
+            moving = True
+            if not run:
+                run.append(previous)
+        if moving:
             if run and int(sample["ts"]) - int(run[-1]["ts"]) > TRIP_GAP_SECONDS:
                 flush()
             run.append(sample)
@@ -771,6 +818,7 @@ def segment_trips(
                 or int(sample["ts"]) - int(run[-1]["ts"]) > TRIP_GAP_SECONDS
             ):
                 flush()
+        previous = sample
     flush()
     return trips, tracks
 
