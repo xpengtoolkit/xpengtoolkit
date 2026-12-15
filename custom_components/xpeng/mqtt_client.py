@@ -296,6 +296,19 @@ class XPengMQTTClient:
         self._notification_callback: Callable[[dict[str, Any]], None] | None = None
         self._command_feedback_callback: Callable[[dict[str, Any]], None] | None = None
         self._last_full_content: dict[str, Any] | None = None
+        # The ``interval`` block exactly as the car last pushed it.
+        # The REST fallback's adopt_state() rewrites the baseline, so a sleeping
+        # car's empty ack no longer equals the baseline and slipped past the
+        # stub check, re-stamping the staleness clock on every reconnect.
+        # Comparing against what MQTT itself last delivered is immune to that.
+        self._last_pushed_interval: Any = None
+        # Whether the car last reported itself switched on (ignition / power
+        # mode), and when frames carrying the power block and the gear last
+        # arrived. Read by the car-on poll in __init__.py.
+        self.car_power_on: bool | None = None
+        self.car_power_report_ts: float = 0.0
+        self.drive_report_ts: float = 0.0
+        self._power_summary: dict[str, Any] = {}
         # Guards _last_full_content between the MQTT network thread (which
         # merges partial frames onto it) and the event loop (which adopts the
         # coordinator's REST-fallback merge via adopt_state). Without the
@@ -448,6 +461,48 @@ class XPengMQTTClient:
     ) -> None:
         """Set callback invoked from MQTT thread on full vehicle state."""
         self._state_callback = callback
+
+    def _track_power_state(self, instant: Any, payload_len: int) -> None:
+        """Track "car switched on" and the gear, and log them when they change.
+
+        Merges this frame's blocks onto the last values seen, so a partial that
+        carries only one of them still yields a full log line.
+        """
+        try:
+            if not isinstance(instant, dict):
+                return
+            summary = dict(self._power_summary)
+            power = instant.get("power")
+            if isinstance(power, dict) and power:
+                summary["power"] = dict(power)
+                # "Car switched on" (ignition / power mode): stays set in P while
+                # the car is on, and is 0 when it is off or only pre-conditioning.
+                self.car_power_on = (
+                    power.get("power_mode") == 1 or power.get("car_igon_state") == 2
+                )
+                self.car_power_report_ts = time.time()
+            hvac = instant.get("hvac")
+            if isinstance(hvac, dict) and "hvac_on" in hvac:
+                summary["hvac_on"] = hvac.get("hvac_on")
+            drive = instant.get("drive")
+            if isinstance(drive, dict) and "shift_state" in drive:
+                summary["shift_state"] = drive.get("shift_state")
+                self.drive_report_ts = time.time()
+            ext = instant.get("ext")
+            if isinstance(ext, dict) and "vehicleMode" in ext:
+                summary["vehicleMode"] = ext.get("vehicleMode")
+            if not summary or summary == self._power_summary:
+                return
+            changed = sorted(
+                k for k in summary if summary.get(k) != self._power_summary.get(k)
+            )
+            self._power_summary = summary
+            _LOGGER.info(
+                "Power state changed %s (%dB): %s",
+                changed, payload_len, json.dumps(summary, sort_keys=True),
+            )
+        except Exception:  # noqa: BLE001 - must never break parsing
+            _LOGGER.debug("Power state tracking failed", exc_info=True)
 
     def adopt_state(self, content: dict[str, Any]) -> None:
         """Adopt a coordinator state as the baseline the next partial merges onto.
@@ -1393,6 +1448,9 @@ class XPengMQTTClient:
             )
             initial_partial = baseline is None and has_initial_state
 
+            # Track "car switched on" and the gear for the car-on poll.
+            self._track_power_state(instant, payload_len)
+
             if is_full or initial_partial:
                 soc = instant.get("charge", {}).get("battery_soc") if instant.get("charge") else None
                 ext = instant.get("ext", {})
@@ -1433,6 +1491,9 @@ class XPengMQTTClient:
                         if isinstance(instant.get("ext"), dict)
                         else None
                     ),
+                    # Whether THIS frame carried its own gear/drive
+                    # block, so a merged-in old "P" cannot clear motion evidence.
+                    "has_drive_data": bool(instant.get("drive")),
                 }
                 if self._state_callback is None or self._state_callback(vehicle_data) is not False:
                     # Store as last full content for merging with partial responses
@@ -1442,7 +1503,36 @@ class XPengMQTTClient:
                     # becomes data: stamp it, so staleness can be measured
                     # without stubs resetting the clock.
                     self._last_meaningful_state_ts = time.time()
+                    # Remember what the car itself last pushed.
+                    self._last_pushed_interval = content.get("interval")
             elif baseline is not None:
+                # An ack with an empty ``instant`` whose ``interval``
+                # repeats the last push carries nothing new, whatever the REST
+                # fallback has since done to the baseline. Treat it as a stub so
+                # it cannot reset the staleness clock or replay an old "P".
+                instant_has_data = any(bool(v) for v in instant.values()) if isinstance(instant, dict) else False
+                pushed_interval = content.get("interval")
+                if not instant_has_data and (
+                    not pushed_interval
+                    or (
+                        self._last_pushed_interval is not None
+                        and pushed_interval == self._last_pushed_interval
+                    )
+                ):
+                    _LOGGER.debug(
+                        "Stub response (%dB) — empty instant, %s; not treating "
+                        "as data",
+                        payload_len,
+                        "no interval" if not pushed_interval
+                        else "interval repeats the last push",
+                    )
+                    return
+                if not instant_has_data:
+                    _LOGGER.debug(
+                        "Empty-instant partial (%dB) with a changed interval: %s",
+                        payload_len,
+                        json.dumps(pushed_interval)[:600],
+                    )
                 # Partial response — merge non-empty instant sections into last
                 # full state so sensors update with whatever data the car sent.
                 merged = dict(baseline)
@@ -1534,6 +1624,8 @@ class XPengMQTTClient:
                         if isinstance(instant.get("ext"), dict)
                         else None
                     ),
+                    # See the full-state branch.
+                    "has_drive_data": bool(instant.get("drive")),
                 }
                 # A partial can carry the stale snapshot's charge too, so the
                 # same acceptance test applies: a refused state must not stamp
@@ -1552,6 +1644,8 @@ class XPengMQTTClient:
                     # becomes data: stamp it, so staleness can be measured
                     # without stubs resetting the clock.
                     self._last_meaningful_state_ts = time.time()
+                    # Remember what the car itself last pushed.
+                    self._last_pushed_interval = content.get("interval")
             else:
                 _LOGGER.debug(
                     "Minimal response (no prior data), %d bytes — ignoring",
