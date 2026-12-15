@@ -131,6 +131,18 @@ class NormalizeTest(unittest.TestCase):
         empty = {"msg_content": {"instant": {}, "interval": {}}}
         self.assertIsNone(derive.normalize_sample(empty, vin=VIN, ts=1))
 
+    def test_charge_statistics_are_recorded(self):
+        frame = mqtt_frame(soc=77)
+        frame["msg_content"]["instant"]["chargeStatistics"] = {
+            "usageElectricity": 20.1,
+            "addedRange": 134,
+            "chargeTime": 1241000,
+        }
+        row = derive.normalize_sample(frame, vin=VIN, ts=1)
+        self.assertEqual(row["charge_usage_kwh"], 20.1)
+        self.assertEqual(row["charge_added_range_km"], 134)
+        self.assertEqual(row["charge_time_ms"], 1241000)
+
     def test_vehicle_mode_is_the_shift_fallback(self):
         row = derive.normalize_sample(
             mqtt_frame(shift=99, mode=2), vin=VIN, ts=1)
@@ -163,6 +175,13 @@ class ThrottleTest(unittest.TestCase):
     def test_a_soc_step_is_stored_even_when_parked(self):
         previous = self._sample(100, soc=50)
         self.assertTrue(derive.should_store(previous, self._sample(200, soc=52), 100))
+
+    def test_a_completed_charge_statistics_frame_is_stored(self):
+        previous = self._sample(100)
+        current = self._sample(110)
+        current["charge_usage_kwh"] = 20.1
+        current["charge_added_range_km"] = 134
+        self.assertTrue(derive.should_store(previous, current, 100))
 
     def test_driving_rows_are_thirty_seconds_apart(self):
         previous = self._sample(100, speed=50.0, shift=1)
@@ -320,6 +339,54 @@ class CrossActivityTest(unittest.TestCase):
         self.assertEqual(len(charges), 1)
         self.assertEqual(charges[0]["soc_start"], 50)
         self.assertEqual(charges[0]["soc_end"], 56)
+
+
+class ChargeFromRiseTest(unittest.TestCase):
+    """A charge seen over REST has rising SoC but no charge flag or power."""
+
+    def _rows(self, *, stats=None):
+        rows = [
+            dict(parked(0, odo=100.0, soc=51), range_km=272),
+            dict(parked(360, odo=100.0, soc=55), range_km=291),
+            dict(parked(660, odo=100.0, soc=59), range_km=313),
+            dict(parked(960, odo=100.0, soc=66), range_km=347),
+            dict(parked(1260, odo=100.0, soc=75), range_km=396),
+            dict(charging(1270, soc=75, power=98.4), range_km=396),
+            dict(charging(1284, soc=76, power=98.4), range_km=400),
+            dict(charging(1330, soc=77, power=0.0), range_km=406),
+            dict(parked(5000, odo=100.0, soc=46), range_km=216),
+        ]
+        if stats is not None:
+            rows.append(dict(parked(4000, odo=100.0, soc=46), range_km=216,
+                             charge_usage_kwh=20.1, charge_added_range_km=stats))
+        return rows
+
+    def test_rising_soc_is_a_charge_with_the_baseline_as_its_start(self):
+        charges, curves = derive.segment_charges(self._rows(), capacity_kwh=87.5)
+        self.assertEqual(len(charges), 1)
+        charge = charges[0]
+        self.assertEqual(charge["started_at"], 0)
+        self.assertEqual(charge["ended_at"], 1330)
+        self.assertEqual(charge["soc_start"], 51)
+        self.assertEqual(charge["soc_end"], 77)
+        self.assertEqual(charge["range_start_km"], 272)
+        self.assertEqual(charge["range_end_km"], 406)
+        self.assertAlmostEqual(charge["energy_kwh"], 22.75, places=2)
+        self.assertEqual(charge["peak_power_kw"], 98.4)
+        self.assertGreater(len(curves[charge["id"]]), 4)
+        self.assertTrue(
+            any((p["power_kw"] or 0) > 10 for p in curves[charge["id"]]),
+            "the curve should carry implied power for RIS samples",
+        )
+
+    def test_the_cars_last_charge_energy_is_used_when_the_range_matches(self):
+        charges, _ = derive.segment_charges(self._rows(stats=134), capacity_kwh=87.5)
+        self.assertEqual(charges[0]["energy_kwh"], 20.1)
+        self.assertEqual(charges[0]["estimated"], 0)
+
+    def test_statistics_from_another_charge_are_not_attached(self):
+        charges, _ = derive.segment_charges(self._rows(stats=50), capacity_kwh=87.5)
+        self.assertAlmostEqual(charges[0]["energy_kwh"], 22.75, places=2)
 
 
 class DailyTest(unittest.TestCase):

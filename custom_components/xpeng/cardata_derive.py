@@ -215,6 +215,7 @@ def normalize_sample(
     ext = _section(content, "instant", "ext")
     hvac = _section(content, "instant", "hvac")
     tpms = _section(content, "instant", "tpms")
+    charge_stats = _section(content, "instant", "chargeStatistics")
     trunk = _section(content, "instant", "trunkPower")
     seat = _section(content, "instant", "seat")
     steer = _section(content, "instant", "steerWheel")
@@ -284,6 +285,12 @@ def normalize_sample(
         "tyre_fr": _number(tpms.get("tpms_pressure_fr")),
         "tyre_rl": _number(tpms.get("tpms_pressure_rl")),
         "tyre_rr": _number(tpms.get("tpms_pressure_rr")),
+        # The car's summary of its last completed charge. It is the only
+        # charging figure available when the car is being polled over REST and
+        # reports rising SoC without a charge flag or charger power.
+        "charge_usage_kwh": _number(charge_stats.get("usageElectricity")),
+        "charge_added_range_km": _number(charge_stats.get("addedRange")),
+        "charge_time_ms": _number(charge_stats.get("chargeTime")),
         "source": source,
     }
     # A frame with no reading beyond its timestamp is not worth a row.
@@ -452,6 +459,12 @@ def should_store(
     odo = _number(current.get("odometer_km"))
     if previous_odo is not None and odo is not None and abs(odo - previous_odo) >= 1:
         return True
+    # A newly completed charge rewrites these; store the frame so the session
+    # that just ended can pick up the car's own energy figure.
+    for key in ("charge_usage_kwh", "charge_added_range_km"):
+        before, after = _number(previous.get(key)), _number(current.get(key))
+        if before != after:
+            return True
     interval = SAMPLE_INTERVAL_SECONDS[activity(current)]
     return int(current["ts"]) - int(last_stored_ts) >= interval
 
@@ -782,15 +795,80 @@ def _integrate_power(rows: Sequence[Mapping[str, Any]]) -> float | None:
     return round(total, 3) if seen else None
 
 
+def _charge_rise(sample: Mapping[str, Any], previous: Mapping[str, Any] | None) -> bool:
+    """Charging evidence from a SoC or range rise while the car is stationary.
+
+    A car polled over REST during a charge reports the rising state of charge
+    but no charge flag and no charger power (the charge section in the widget
+    stub is incomplete). Without this, the bulk of such a charge was invisible
+    and only the last minute - when an MQTT frame arrived - became the session.
+    """
+    if previous is None or is_moving(sample):
+        return False
+    dt = int(sample["ts"]) - int(previous["ts"])
+    if dt <= 0 or dt > 3600:
+        return False
+    soc_before, soc_after = _number(previous.get("soc")), _number(sample.get("soc"))
+    if (
+        soc_before is not None
+        and soc_after is not None
+        and soc_after - soc_before >= 1
+    ):
+        return True
+    range_before, range_after = (
+        _number(previous.get("range_km")), _number(sample.get("range_km"))
+    )
+    return (
+        range_before is not None
+        and range_after is not None
+        and range_after - range_before >= 4
+    )
+
+
+def _car_charge_energy(
+    samples: Sequence[Mapping[str, Any]],
+    *,
+    started: int,
+    ended: int,
+    range_gain: float | None,
+) -> float | None:
+    """The car's own energy for this charge, from its last-charge statistics.
+
+    ``chargeStatistics`` describes the charge that just completed and stays in
+    the state until the next one. It is matched to the session by its
+    ``addedRange``: a block belonging to a different charge cannot be attached
+    to this one, so a mismatch leaves the SoC estimate in place.
+    """
+    if range_gain is None or range_gain <= 0:
+        return None
+    for row in samples:
+        ts = int(row["ts"])
+        if ts < ended - 60 or ts > ended + 12 * 3600:
+            continue
+        added = _number(row.get("charge_added_range_km"))
+        usage = _number(row.get("charge_usage_kwh"))
+        if added is None or usage is None or usage <= 0:
+            continue
+        if abs(added - range_gain) <= max(8.0, added * 0.15):
+            return usage
+    return None
+
+
 def segment_charges(
     samples: Sequence[Mapping[str, Any]],
     *,
     capacity_kwh: float | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]]]:
-    """Split ordered samples into charging sessions, with a taper curve each."""
+    """Split ordered samples into charging sessions, with a taper curve each.
+
+    A sample counts as charging if the car says so, or if it is parked and the
+    SoC/range rose since the previous sample. The higher-rate bulk of a charge
+    can arrive over REST, where only the state of charge is present.
+    """
     charges: list[dict[str, Any]] = []
     curves: dict[str, list[dict[str, Any]]] = {}
     run: list[Mapping[str, Any]] = []
+    all_samples = list(samples)
 
     def flush() -> None:
         if not run:
@@ -810,20 +888,29 @@ def segment_charges(
             soc_end, soc_start, capacity_kwh
         )
         power_kwh = _integrate_power(rows)
-        candidates = [value for value in (soc_kwh, power_kwh) if value is not None]
-        if not candidates:
-            return
-        energy = max(candidates)
+        ranges = [r for r in (_number(r.get("range_km")) for r in rows) if r is not None]
+        range_gain = (ranges[-1] - ranges[0]) if len(ranges) >= 2 else None
+        car_energy = _car_charge_energy(
+            all_samples, started=started, ended=ended, range_gain=range_gain
+        )
+        if car_energy is not None:
+            energy = car_energy
+            estimated = False
+        else:
+            candidates = [value for value in (soc_kwh, power_kwh) if value is not None]
+            if not candidates:
+                return
+            energy = max(candidates)
+            estimated = (
+                power_kwh is None
+                or soc_kwh is None
+                or abs(power_kwh - soc_kwh)
+                > CHARGE_ENERGY_TOLERANCE * max(energy, 0.1)
+            )
         if energy < MIN_CHARGE_KWH:
             return
-        estimated = (
-            power_kwh is None
-            or soc_kwh is None
-            or abs(power_kwh - soc_kwh) > CHARGE_ENERGY_TOLERANCE * max(energy, 0.1)
-        )
         powers = [p for p in (_number(r.get("power_kw")) for r in rows) if p is not None]
         peak = max(powers) if powers else None
-        ranges = [r for r in (_number(r.get("range_km")) for r in rows) if r is not None]
         odo = next((_number(r.get("odometer_km")) for r in rows if _number(r.get("odometer_km")) is not None), None)
         fix = next(((r.get("lat"), r.get("lon")) for r in rows if r.get("lat") is not None), (None, None))
         charge_id = f"charge:{rows[0].get('vin')}:{started}"
@@ -850,28 +937,65 @@ def segment_charges(
             "start_lon": fix[1],
             "estimated": 1 if estimated else 0,
         })
-        curves[charge_id] = [
-            {
+        # Power for a REST sample is not reported; the energy per SoC point
+        # implied by the session's own energy gives the taper a shape instead of
+        # a zero that reads as "the charger stopped".
+        soc_gain = (soc_end - soc_start) if soc_start is not None and soc_end is not None else None
+        if soc_gain and soc_gain > 0:
+            kwh_per_point = energy / soc_gain
+        elif capacity_kwh:
+            kwh_per_point = capacity_kwh / 100.0
+        else:
+            kwh_per_point = None
+        curve: list[dict[str, Any]] = []
+        for index, row in enumerate(rows):
+            power = _number(row.get("power_kw"))
+            if power is None or power <= CHARGING_POWER_FLOOR_KW:
+                if row.get("charging") and power is not None:
+                    implied = power
+                elif index > 0 and kwh_per_point is not None:
+                    previous = rows[index - 1]
+                    before, after = _number(previous.get("soc")), _number(row.get("soc"))
+                    dt = int(row["ts"]) - int(previous["ts"])
+                    if before is not None and after is not None and after > before and 0 < dt <= 3600:
+                        implied = round(
+                            (after - before) * kwh_per_point / (dt / 3600.0), 1
+                        )
+                    else:
+                        implied = power
+                else:
+                    implied = power
+            else:
+                implied = power
+            curve.append({
                 "ts": row.get("ts"),
-                "power_kw": row.get("power_kw"),
+                "power_kw": implied,
                 "soc": row.get("soc"),
-            }
-            for row in _downsample(rows, "curve")
-        ]
+            })
+        curves[charge_id] = curve
 
-    for sample in samples:
-        if sample.get("charging"):
+    for index, sample in enumerate(all_samples):
+        previous = all_samples[index - 1] if index > 0 else None
+        flag = bool(sample.get("charging"))
+        rising = _charge_rise(sample, previous)
+        if flag or rising:
             if run and int(sample["ts"]) - int(run[-1]["ts"]) > CHARGE_GAP_SECONDS:
                 flush()
+            if (
+                not run
+                and rising
+                and previous is not None
+                and not is_moving(previous)
+                and int(sample["ts"]) - int(previous["ts"]) <= 3600
+            ):
+                # The last sample before the rise is the session's baseline; it
+                # carries the pre-charge SoC and range.
+                run.append(previous)
             run.append(sample)
         elif run:
-            # A non-charging sample is never appended. Appending one while the
-            # gap was small let a drive that started after the charge stay in
-            # the run: SoC/range fell, the curve went flat and the energy was
-            # taken from the first sample on a two-hour session. A moving
-            # sample ends the charge at once; a brief dip with the car parked
-            # leaves the run open, so charging that resumes inside the gap is
-            # still one session.
+            # A non-charging sample is never appended. A moving sample ends the
+            # charge at once; a parked dip leaves the run open, so charging
+            # that resumes inside the gap is still one session.
             if (
                 is_moving(sample)
                 or int(sample["ts"]) - int(run[-1]["ts"]) > CHARGE_GAP_SECONDS

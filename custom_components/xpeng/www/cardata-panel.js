@@ -186,7 +186,9 @@
   }
 
   function lineChart(points, { height = 200, valueKey = "power_kw", label = "kW" } = {}) {
-    const usable = (points || []).filter((point) => Number(point[valueKey]) !== null && point[valueKey] !== undefined);
+    const usable = (points || []).filter((point) =>
+      point[valueKey] !== null && point[valueKey] !== undefined
+      && Number.isFinite(Number(point[valueKey])));
     if (usable.length < 2) return `<div class="empty">Not enough samples for a curve.</div>`;
     const width = 760, padX = 6, padTop = 16, padBottom = 18;
     const max = Math.max(...usable.map((point) => Number(point[valueKey])), 1);

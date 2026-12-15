@@ -84,6 +84,9 @@ CREATE TABLE IF NOT EXISTS samples (
     tyre_fr     REAL,
     tyre_rl     REAL,
     tyre_rr     REAL,
+    charge_usage_kwh REAL,
+    charge_added_range_km REAL,
+    charge_time_ms REAL,
     source      TEXT,
     PRIMARY KEY (vin, ts)
 ) WITHOUT ROWID;
@@ -318,6 +321,16 @@ def _upgrade(conn: sqlite3.Connection, from_version: int) -> None:
             conn.execute("ALTER TABLE trips ADD COLUMN track_source TEXT")
         except sqlite3.OperationalError:
             pass
+    if from_version < 5:
+        for statement in (
+            "ALTER TABLE samples ADD COLUMN charge_usage_kwh REAL",
+            "ALTER TABLE samples ADD COLUMN charge_added_range_km REAL",
+            "ALTER TABLE samples ADD COLUMN charge_time_ms REAL",
+        ):
+            try:
+                conn.execute(statement)
+            except sqlite3.OperationalError:
+                pass
     if from_version < 5:
         # Parked-drain causes. A store written before schema 5 keeps every row
         # it had; the new columns stay NULL, which the analysis reads as "not
