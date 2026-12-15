@@ -181,6 +181,10 @@ class WatchdogDiagnosticTests(unittest.IsolatedAsyncioTestCase):
                 send_command=lambda *args: calls.append(("command", *args))),
             hass=SimpleNamespace(async_add_executor_job=executor), watchdog_store=SimpleNamespace(async_save=save),
             _refresh_creds_sync=lambda *args: None,
+            # The motion path pauses after its reconnect; record it, do not wait.
+            asyncio=SimpleNamespace(
+                sleep=lambda seconds: calls.append(("sleep", seconds)) or asyncio.sleep(0)
+            ),
         )
         if not expect_logs:
             # A quiet steady-state tick logs nothing at INFO, and assertLogs
@@ -245,6 +249,31 @@ class WatchdogDiagnosticTests(unittest.IsolatedAsyncioTestCase):
         kinds = [call[0] for call in calls]
         self.assertNotIn("command", kinds)
         self.assertNotIn("reconnect", kinds)
+
+    async def test_fresh_motion_reconnects_at_once_then_force_uploads(self):
+        """Fresh REST motion while MQTT is stale skips the reconnect backoff, and
+        the force-upload follows on the same tick after a short pause, so the
+        car's answer arrives on the rebuilt session.
+        """
+        _logs, calls = await self.tick(
+            parked=True, stale=400, motion_age=60, since_reconnect=100,
+            state_silence=100,
+        )
+        self.assertIn(("reconnect",), calls)
+        self.assertIn(("sleep", 3), calls)
+        command = [c for c in calls if c[0] == "command"]
+        self.assertEqual(len(command), 1)
+        self.assertEqual(command[0][2:4], (19, {"cmd_type": 2}))
+        self.assertLess(calls.index(("reconnect",)), calls.index(("sleep", 3)))
+        self.assertLess(calls.index(("sleep", 3)), calls.index(command[0]))
+
+    async def test_motion_reconnect_also_recovers_a_dropped_socket(self):
+        _logs, calls = await self.tick(
+            parked=True, connected=False, stale=400, motion_age=60,
+            since_reconnect=100,
+        )
+        self.assertIn(("reconnect",), calls)
+        self.assertTrue(any(c[0] == "command" for c in calls))
 
     async def test_a_moving_car_reconnects_on_the_active_backoff(self):
         """Issue #35's remaining half: the reconnect is what unsticks a wedge.

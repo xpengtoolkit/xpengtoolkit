@@ -300,10 +300,18 @@ class TestMotionEscalation(unittest.TestCase):
         )
 
     def test_patience_still_applies(self):
-        """Motion is a reason to skip the 12h budget, not the 30 minute wait."""
+        """Motion is a reason to skip the 12h budget, not the 5 minute wait."""
         self.assertFalse(
             policy.should_escalate_moving(
-                10 * MINUTE, 0.0, 100_000.0, last_motion_at=95_000.0
+                4 * MINUTE, 0.0, 100_000.0, last_motion_at=95_000.0
+            )
+        )
+
+    def test_motion_waits_five_minutes_not_thirty(self):
+        """A moving car is awake; the force-upload need not wait 30 minutes."""
+        self.assertTrue(
+            policy.should_escalate_moving(
+                6 * MINUTE, 0.0, 100_000.0, last_motion_at=99_900.0
             )
         )
 

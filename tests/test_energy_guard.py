@@ -533,6 +533,7 @@ class TheWatchdogAnswerIsNotMarkedSpecial(unittest.TestCase):
                     "frame_kind",
                     "frame_mode",
                     "has_door_data",
+                    "has_drive_data",
                     "has_fresh_energy_data",
                     "msg_content",
                     "vin",

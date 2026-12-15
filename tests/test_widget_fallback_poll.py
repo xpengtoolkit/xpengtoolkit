@@ -63,7 +63,10 @@ class ThePollUsesTheFallbacksOwnRules(unittest.TestCase):
 
     def test_it_runs_at_the_rest_interval_not_the_parked_one(self):
         body = _poll_body()
-        self.assertIn("rest_scan_interval, _poll_widget_fallback", body)
+        self.assertIn("widget_fallback_interval, _poll_widget_fallback", body)
+        self.assertIn(
+            "widget_fallback_interval = min(int(rest_scan_interval), 120)", body
+        )
         self.assertNotIn("parked_scan_interval, _poll_widget_fallback", body)
 
     def test_it_skips_until_the_vehicle_type_code_is_known(self):

@@ -74,6 +74,13 @@ ESCALATE_BACKOFF_SECONDS: float = 12 * 3600
 #: cannot turn every watchdog tick into a force-upload.
 MOTION_ESCALATE_BACKOFF_SECONDS: float = 10 * 60
 
+#: Staleness required before a *motion*-justified force-upload.
+#: The REST widget is only merged (and so only reports an odometer advance)
+#: once MQTT has carried no charge/odometer data for 5 minutes, so motion
+#: evidence from REST already implies at least that much silence. A moving car
+#: is awake, so the force-upload costs nothing and need not wait 30 minutes.
+MOTION_ESCALATE_AFTER_SECONDS: float = 5 * 60
+
 
 def should_escalate(
     silence_seconds: float,
@@ -145,7 +152,7 @@ def should_escalate_moving(
     last_escalation: float,
     now: float,
     last_motion_at: float,
-    escalate_after: float = ESCALATE_AFTER_SECONDS,
+    escalate_after: float = MOTION_ESCALATE_AFTER_SECONDS,
     motion_backoff: float = MOTION_ESCALATE_BACKOFF_SECONDS,
 ) -> bool:
     """Whether motion evidence justifies a force-upload outside the 12 h budget.
