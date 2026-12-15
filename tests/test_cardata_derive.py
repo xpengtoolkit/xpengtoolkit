@@ -268,6 +268,60 @@ class ChargeTest(unittest.TestCase):
         self.assertEqual(charges, [])
 
 
+class CrossActivityTest(unittest.TestCase):
+    """A charge must not absorb the drive after it, and a trip must not absorb the charge."""
+
+    def test_a_drive_after_a_charge_is_not_part_of_the_charge(self):
+        rows = [
+            dict(charging(0, soc=75, power=98.0), range_km=396),
+            dict(charging(60, soc=76, power=98.0), range_km=400),
+            dict(charging(120, soc=77, power=98.0), range_km=406),
+        ]
+        rows += [
+            dict(moving(400 + i * 60, odo=12000 + i * 2, soc=76 - i), range_km=400 - i * 8)
+            for i in range(10)
+        ]
+        charges, _ = derive.segment_charges(rows, capacity_kwh=87.5)
+        self.assertEqual(len(charges), 1)
+        charge = charges[0]
+        self.assertEqual(charge["ended_at"], 120)
+        self.assertEqual(charge["soc_start"], 75)
+        self.assertEqual(charge["soc_end"], 77)
+        self.assertEqual(charge["range_start_km"], 396)
+        self.assertEqual(charge["range_end_km"], 406)
+        self.assertGreater(charge["energy_kwh"], 0.3)
+
+    def test_a_charge_after_a_trip_is_not_part_of_the_trip(self):
+        rows = [moving(i * 60, odo=100 + i * 0.5, soc=60 - i * 0.5) for i in range(11)]
+        rows += [charging(800 + i * 60, soc=45 + i * 2, power=7.0) for i in range(4)]
+        trips, _ = derive.segment_trips(rows, capacity_kwh=87.5)
+        charges, _ = derive.segment_charges(rows, capacity_kwh=87.5)
+        self.assertEqual(len(trips), 1)
+        self.assertEqual(trips[0]["ended_at"], 600)
+        self.assertEqual(len(charges), 1)
+        self.assertEqual(charges[0]["started_at"], 800)
+
+    def test_a_drive_splits_a_charge_into_two(self):
+        rows = [
+            charging(0, soc=40, power=7.0), charging(60, soc=42, power=7.0),
+            moving(120, odo=100.0, soc=41),
+            charging(180, soc=44, power=7.0), charging(240, soc=46, power=7.0),
+        ]
+        charges, _ = derive.segment_charges(rows, capacity_kwh=87.5)
+        self.assertEqual([c["soc_end"] - c["soc_start"] for c in charges], [2, 2])
+
+    def test_a_parked_dip_inside_the_gap_does_not_split_a_charge(self):
+        rows = [
+            charging(0, soc=50, power=7.0), charging(60, soc=52, power=7.0),
+            parked(90, odo=100.0, soc=52),
+            charging(120, soc=54, power=7.0), charging(180, soc=56, power=7.0),
+        ]
+        charges, _ = derive.segment_charges(rows, capacity_kwh=87.5)
+        self.assertEqual(len(charges), 1)
+        self.assertEqual(charges[0]["soc_start"], 50)
+        self.assertEqual(charges[0]["soc_end"], 56)
+
+
 class DailyTest(unittest.TestCase):
     def test_days_are_local_not_utc(self):
         sydney = ZoneInfo("Australia/Sydney")

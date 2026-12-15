@@ -747,12 +747,16 @@ def segment_trips(
                 flush()
             run.append(sample)
         elif run:
-            # A parked sample may still sit inside the gap (a traffic light
-            # reports 0 km/h), so keep it as the trip's tail and let the gap
-            # rule decide when the drive really ended.
-            if int(sample["ts"]) - int(run[-1]["ts"]) <= TRIP_GAP_SECONDS:
-                run.append(sample)
-            else:
+            # A parked sample is never part of the trip: appending it let the
+            # run absorb whatever came next (a charge reports a sample a
+            # minute, so the gap never expired and an entire charging session
+            # became the trip's tail). The run stays open across a traffic
+            # light until the next moving sample's gap check, a charging
+            # sample, or the gap itself ends it.
+            if (
+                sample.get("charging")
+                or int(sample["ts"]) - int(run[-1]["ts"]) > TRIP_GAP_SECONDS
+            ):
                 flush()
     flush()
     return trips, tracks
@@ -861,9 +865,17 @@ def segment_charges(
                 flush()
             run.append(sample)
         elif run:
-            if int(sample["ts"]) - int(run[-1]["ts"]) <= CHARGE_GAP_SECONDS:
-                run.append(sample)
-            else:
+            # A non-charging sample is never appended. Appending one while the
+            # gap was small let a drive that started after the charge stay in
+            # the run: SoC/range fell, the curve went flat and the energy was
+            # taken from the first sample on a two-hour session. A moving
+            # sample ends the charge at once; a brief dip with the car parked
+            # leaves the run open, so charging that resumes inside the gap is
+            # still one session.
+            if (
+                is_moving(sample)
+                or int(sample["ts"]) - int(run[-1]["ts"]) > CHARGE_GAP_SECONDS
+            ):
                 flush()
     flush()
     return charges, curves
