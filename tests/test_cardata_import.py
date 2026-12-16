@@ -354,6 +354,9 @@ class WatcherTest(unittest.TestCase):
                     time.sleep(0.2)
                 self.assertEqual(len(trips), 1)
                 self.assertTrue(os.path.isfile(os.path.join(watch, "imported", "export.zip")))
+                stats = runner.stats
+                self.assertEqual(stats["imports"], 1)
+                self.assertEqual(len(stats["history"]), 1)
             finally:
                 runner.stop()
 

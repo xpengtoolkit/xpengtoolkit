@@ -621,13 +621,19 @@ class CardataImporter:
         pending = 0
         try:
             with cardata_store.opened(self.store_path) as conn:
-                history = cardata_store.imports_recent(conn, 10)
+                # The history is a list of import runs, newest run first. It used
+                # to be capped at 10, which showed only the last batch - in one
+                # real folder that was nine September files and hid October to
+                # December behind them.
+                history = cardata_store.imports_recent(conn, 50)
+                imports_total = cardata_store.imports_total(conn)
                 imported_trips = cardata_store.imported_trip_count(conn, self.vin)
                 imported_charges = cardata_store.imported_charge_count(conn, self.vin)
                 archive_samples = cardata_store.export_sample_count(conn, self.vin)
                 gps_tracks = cardata_store.gps_track_count(conn, self.vin)
         except Exception:  # noqa: BLE001 - status must not raise
-            history, imported_trips, imported_charges, archive_samples = [], 0, 0, 0
+            history, imports_total = [], 0
+            imported_trips, imported_charges, archive_samples = 0, 0, 0
             gps_tracks = 0
         try:
             pending = len(self._pending_files())
@@ -658,6 +664,7 @@ class CardataImporter:
             "last_error": self._last_error,
             "directory": self.directory,
             "history": history,
+            "imports": imports_total,
         }
 
     # internals

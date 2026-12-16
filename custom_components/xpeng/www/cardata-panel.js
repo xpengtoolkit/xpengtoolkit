@@ -805,7 +805,7 @@
           </section>
 
           <section class="card">
-            <div class="card-head"><h2>Watched folder</h2><span class="muted">${busy ? "parsing…" : `${num(data.pending)} waiting`}</span></div>
+            <div class="card-head"><h2>Watched folder</h2><span class="muted">${busy ? `importing ${esc(data.current || "…")}…` : `${num(data.pending)} waiting`}</span></div>
             <code class="path">${esc(data.directory || "")}</code>
             <button class="chip" data-scan>Scan now</button>
             <button class="link" data-edit-folder>Change folder</button>
@@ -816,7 +816,7 @@
         </div>
 
         <section class="card">
-          <div class="card-head"><h2>Imported</h2><span class="muted">${num(data.imported_trips)} trips · ${num(data.imported_charges)} charges · ${num(data.archive_samples)} archive rows</span></div>
+          <div class="card-head"><h2>Imported</h2><span class="muted">${num(data.imports ?? history.length)} files · ${num(data.imported_trips)} trips · ${num(data.imported_charges)} charges · ${num(data.archive_samples)} archive rows</span></div>
           ${data.last_error ? `<div class="error">${esc(data.last_error)}</div>` : ""}
           ${history.length ? `<table class="months imports">
             <thead><tr><th>File</th><th>When</th><th>Trips</th><th>Charges</th><th>Archive</th><th>Skipped</th><th>Seconds</th></tr></thead>
@@ -829,7 +829,9 @@
               <td>${num(row.skipped)}</td>
               <td>${num(row.seconds, 1)}</td>
             </tr>`).join("")}</tbody>
-          </table>` : `<div class="empty">No ZIP imported yet. Backfilled rows appear in Trips and Charging alongside live ones.</div>`}
+          </table>${(data.imports || 0) > history.length
+            ? `<p class="muted small-note">Showing the latest ${num(history.length)} of ${num(data.imports)} import runs; the others are already in the charts.</p>`
+            : ""}` : `<div class="empty">No ZIP imported yet. Backfilled rows appear in Trips and Charging alongside live ones.</div>`}
         </section>
 
         <section class="card">
@@ -1000,7 +1002,11 @@
     async _pollImport() {
       this._tab = "import";
       this._cache[`import:${this._days}`] = null;
-      for (let attempt = 0; attempt < 20; attempt += 1) {
+      // A 23 MB export took about three minutes to parse on a real install.
+      // The old 20 x 3 s window gave up after a minute and left the page
+      // saying "parsing…" with no sign that the import had finished.
+      const deadline = Date.now() + 10 * 60 * 1000;
+      while (Date.now() < deadline) {
         await this._load(true);
         const data = this._cache[`import:${this._days}`];
         if (data && data.status !== "parsing" && !data.pending) return;

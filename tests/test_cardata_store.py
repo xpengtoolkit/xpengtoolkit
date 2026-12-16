@@ -223,6 +223,18 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(removed, 1)
         self.assertEqual([row["ts"] for row in remaining], [500, 900])
 
+    def test_import_history_can_report_what_the_cap_left_out(self):
+        with store.opened(self.path) as conn:
+            self.assertEqual(store.imports_total(conn), 0)
+            for index in range(3):
+                store.record_import(
+                    conn, filename=f"2026-12-0{index + 1}-1400-abc.zip",
+                    imported_at=1000 + index, trips=1, charges=0, skipped=0,
+                    seconds=1.0,
+                )
+            self.assertEqual(store.imports_total(conn), 3)
+            self.assertEqual(len(store.imports_recent(conn, 2)), 2)
+
     def test_vehicle_keeps_fields_it_is_not_given(self):
         with store.opened(self.path) as conn:
             store.upsert_vehicle(conn, VIN, name="G6", capacity_kwh=87.5)

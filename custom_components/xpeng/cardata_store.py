@@ -832,6 +832,12 @@ def imports_recent(conn: sqlite3.Connection, limit: int = 20) -> list[dict[str, 
     return [dict(row) for row in rows]
 
 
+def imports_total(conn: sqlite3.Connection) -> int:
+    """Every import run ever recorded, so a capped list can say what it left out."""
+    row = conn.execute("SELECT COUNT(*) AS n FROM imports").fetchone()
+    return int(row["n"]) if row else 0
+
+
 def imported_trip_count(conn: sqlite3.Connection, vin: str) -> int:
     row = conn.execute(
         "SELECT COUNT(*) AS n FROM trips WHERE vin = ? AND origin = 'export'", (vin,)
