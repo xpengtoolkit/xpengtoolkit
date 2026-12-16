@@ -64,7 +64,7 @@ navigation: true
 confirm_navigation: true
 ```
 
-`theme` supports `auto`, `light`, and `dark`. Compact mode is the default: access and lights open small panels inside the card. Set `compact: false` for an expanded layout. Confirmations default to enabled, and sending a destination asks for confirmation too - set `confirm_navigation: false` to send destinations and saved routes without the prompt. Add the card to any existing dashboard using the card picker entry **XPENG Vehicle**. No separate dashboard or sidebar page is required. The card also supports sections grid sizing.
+`theme` supports `auto`, `light`, and `dark`. **`language`** is optional: leave it unset (or `auto`) to follow the Home Assistant UI language, or set a code such as `language: sk` to force the card's own language. Slovak (`sk`) is the language translated in the card today; every other language falls back to English. Compact mode is the default: access and lights open small panels inside the card. Set `compact: false` for an expanded layout. Confirmations default to enabled, and sending a destination asks for confirmation too - set `confirm_navigation: false` to send destinations and saved routes without the prompt. Add the card to any existing dashboard using the card picker entry **XPENG Vehicle**. No separate dashboard or sidebar page is required. The card also supports sections grid sizing.
 
 ## Included controls
 

@@ -86,7 +86,12 @@ compact: true
 confirm_actions: true
 navigation: true
 confirm_navigation: true
+# language: sk   # optional: follow Home Assistant's UI language unless set
 ```
+
+The card's own labels are available in Slovak (`sk`). Leave `language` unset (or
+`auto`) to follow the Home Assistant UI language, or set it explicitly; any
+language without a card translation falls back to English.
 
 ## 3. Choose the car, especially with several cars
 
