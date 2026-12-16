@@ -1366,7 +1366,32 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             return
         query_timer_state["last_sent"] = now
         if active:
-            query_timer_state["last_force_upload"] = now
+            missed = poll_status.force_upload_missed(
+                query_timer_state.get("last_force_upload"),
+                coordinator.last_full_at,
+                now,
+            )
+            if missed is False:
+                query_timer_state["force_misses"] = 0
+            elif missed:
+                query_timer_state["force_misses"] = (
+                    query_timer_state.get("force_misses", 0) + 1
+                )
+            misses = query_timer_state.get("force_misses", 0)
+            if misses >= poll_status.FORCE_UPLOAD_MAX_MISSES:
+                # The verdict that made this tick active comes from a state
+                # the car has not refreshed through several wake requests, so
+                # stop waking it: a passive query is still answered by a car
+                # that really is awake, and its full state ends this.
+                if misses == poll_status.FORCE_UPLOAD_MAX_MISSES:
+                    _LOGGER.info(
+                        "Periodic query: %d force-uploads in a row went "
+                        "unanswered — asking passively until the car answers",
+                        misses,
+                    )
+                active = False
+            else:
+                query_timer_state["last_force_upload"] = now
         _LOGGER.debug(
             "Periodic query: kind=%s interval=%.0fs parked=%s charging=%s "
             "charging_hint=%s",
@@ -1779,6 +1804,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         "awake_poll_last_send": 0.0,
         "awake_poll_misses": 0,
         "awake_poll_stopped_at": 0.0,
+        "awake_poll_stopped_by_cap": False,
         "awake_poll_reason": None,
         "awake_poll_ready": None,
     }
@@ -1906,9 +1932,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             st["awake_poll_ready"] = None
             return
         if st["awake_poll_stopped_at"]:
-            # Stopped for this episode; a newer report from the car starts a
-            # new one.
-            if report_ts <= st["awake_poll_stopped_at"]:
+            # Stopped for this episode. After unanswered requests, a newer
+            # report from the car starts a new one: it is awake again. After
+            # the cap, the car is still in the state the hour was spent on,
+            # and every routine answer (the periodic query's, while charging)
+            # is a newer report: only a change in power, climate, gear or mode
+            # starts a new episode, or the cap would last a minute.
+            since = (
+                mqtt_client.power_changed_ts
+                if st["awake_poll_stopped_by_cap"] else report_ts
+            )
+            if since <= st["awake_poll_stopped_at"]:
                 return
             st["awake_poll_stopped_at"] = 0.0
             st["awake_poll_started"] = 0.0
@@ -1923,6 +1957,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             st["awake_poll_last_send"] = 0.0
             return
         stop = None
+        capped = False
         if st["awake_poll_misses"] >= AWAKE_POLL_MAX_MISSES:
             stop = f"{AWAKE_POLL_MAX_MISSES} requests in a row went unanswered"
         elif (
@@ -1930,11 +1965,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             and now - st["awake_poll_started"] >= AWAKE_POLL_MAX_SECONDS
         ):
             stop = f"the {AWAKE_POLL_MAX_SECONDS / 60:.0f}min cap was reached"
+            capped = True
         if stop:
             _LOGGER.info(
                 "Car-on poll: stopping — %s (last seen: %s)", stop, reason,
             )
             st["awake_poll_stopped_at"] = now
+            st["awake_poll_stopped_by_cap"] = capped
             st["awake_poll_last_send"] = 0.0
             return
         if not mqtt_client.connected or not coordinator.command_policy.can_wake():

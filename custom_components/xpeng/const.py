@@ -53,14 +53,6 @@ COMMAND_NOT_SENT_MESSAGE: Final = (
 )
 
 
-def _safe_float(v: Any) -> float:
-    """Safely convert a value to float, returning 0 on failure."""
-    try:
-        return float(v)
-    except (TypeError, ValueError):
-        return 0.0
-
-
 def _parse_ota(v: Any) -> dict:
     """Parse the OTA field which can be a JSON string or a dict."""
     if not v:
@@ -266,6 +258,7 @@ MQTT_DISCOVERY_CANDIDATES: Final = (
 # ``charge_port.py``: a pure module, so the mapping can be tested without Home
 # Assistant. Imported here because the entity descriptions below are built from
 # them.
+from .energy_guard import state_is_charging
 from .charge_port import (
     CHARGE_PORT_STATES,
     CHARGE_STATE_OPTIONS,
@@ -774,14 +767,10 @@ BINARY_SENSOR_DESCRIPTIONS: tuple[XPengBinarySensorEntityDescription, ...] = (
         translation_key="charging",
         device_class=BinarySensorDeviceClass.BATTERY_CHARGING,
         value_path="msg_content",
-        value_fn=lambda v: (
-            # charging_state 2 = car-initiated charging
-            # OR interval charge power > 0 = external charging (e.g. EVCC)
-            v.get("instant", {}).get("charge", {}).get("charging_state") == 2
-            or _safe_float(
-                v.get("interval", {}).get("charge", {}).get("power", 0)
-            ) > 0
-        ) if isinstance(v, dict) else False,
+        # charging_state 2 = car-initiated charging, OR interval charge power
+        # > 0 = external charging (e.g. EVCC) while a cable can be in. The same
+        # rule as coordinator.is_charging, which sets the polling cadence.
+        value_fn=lambda v: state_is_charging({"msg_content": v}),
     ),
     XPengBinarySensorEntityDescription(
         key="battery_preheating",

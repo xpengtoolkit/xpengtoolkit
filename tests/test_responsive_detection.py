@@ -104,7 +104,7 @@ class CarOnPoll(unittest.IsolatedAsyncioTestCase):
         self.client = SimpleNamespace(
             connected=True, car_power_on=True, car_power_report_ts=self.now - 120,
             last_meaningful_state_ts=self.now - 120, last_msg_ts=self.now - 3600,
-            drive_report_ts=self.now - 120,
+            drive_report_ts=self.now - 120, power_changed_ts=self.now - 120,
             send_command=lambda *args: self.sent.append(args),
         )
         self.can_wake = True
@@ -124,6 +124,7 @@ class CarOnPoll(unittest.IsolatedAsyncioTestCase):
             _reconnect_for_awake_poll=reconnect,
             watchdog_state={"awake_poll_started": 0.0, "awake_poll_last_send": 0.0,
                             "awake_poll_misses": 0, "awake_poll_stopped_at": 0.0,
+                            "awake_poll_stopped_by_cap": False,
                             "awake_poll_reason": None,
                             "last_reconnect": self.now - 60},
             AWAKE_POLL_MAX_SECONDS=3600, AWAKE_POLL_MAX_MISSES=2,
@@ -281,6 +282,23 @@ class CarOnPoll(unittest.IsolatedAsyncioTestCase):
         for _ in range(70):
             await self.tick()
         self.assertEqual(len(self.sent), 60)
+
+    async def test_routine_reports_after_the_cap_do_not_restart_it(self):
+        """Charging while switched on: the periodic query's answers keep coming."""
+        for _ in range(70):
+            await self.tick()
+        for _ in range(30):
+            self.client.car_power_report_ts = self.now - 30
+            await self.tick()
+        self.assertEqual(len(self.sent), 60)
+
+    async def test_a_power_change_after_the_cap_starts_a_new_episode(self):
+        for _ in range(70):
+            await self.tick()
+        self.client.car_power_report_ts = self.now - 30
+        self.client.power_changed_ts = self.now - 30
+        await self.tick()
+        self.assertEqual(len(self.sent), 61)
 
     async def test_respects_the_no_wake_setting(self):
         self.can_wake = False
