@@ -308,6 +308,10 @@ class XPengMQTTClient:
         self.car_power_on: bool | None = None
         self.car_power_report_ts: float = 0.0
         self.drive_report_ts: float = 0.0
+        # When the power, climate, gear or vehicle mode last *changed* (the
+        # moments "Power state changed" is logged), as opposed to merely being
+        # reported again.
+        self.power_changed_ts: float = 0.0
         self._power_summary: dict[str, Any] = {}
         # Guards _last_full_content between the MQTT network thread (which
         # merges partial frames onto it) and the event loop (which adopts the
@@ -497,6 +501,7 @@ class XPengMQTTClient:
                 k for k in summary if summary.get(k) != self._power_summary.get(k)
             )
             self._power_summary = summary
+            self.power_changed_ts = time.time()
             _LOGGER.info(
                 "Power state changed %s (%dB): %s",
                 changed, payload_len, json.dumps(summary, sort_keys=True),
