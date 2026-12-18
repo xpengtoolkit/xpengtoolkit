@@ -366,5 +366,45 @@ class TheIntegrationActuallyUsesIt(unittest.TestCase):
         self.assertIn("Periodic query: kind=%s", init)
 
 
+class VehicleModeFollowsTheGear(unittest.TestCase):
+    """``ext.vehicleMode`` comes only with a full state; the gear decides.
+
+    2026-12-18 on a G6: two drives, shift_state P -> D -> P four times and GPS
+    every 5 s, while Vehicle mode read "Standby" from 2026-12-12 throughout,
+    because the drive partials carry ``instant.drive`` and no ``ext``.
+    """
+
+    @staticmethod
+    def _state(mode=None, shift=None):
+        instant = {}
+        if mode is not None:
+            instant["ext"] = {"vehicleMode": mode}
+        if shift is not None:
+            instant["drive"] = {"shift_state": shift}
+        return {"msg_content": {"instant": instant}}
+
+    def test_a_drive_merged_onto_a_standby_full_state_is_driving(self):
+        for shift in ("D", "R", "N", 1, 2, 0):
+            self.assertEqual(evidence.vehicle_mode(self._state(1, shift)), "Driving", shift)
+
+    def test_back_in_p_after_a_held_driving_is_standby(self):
+        for shift in ("P", 3, 4):
+            self.assertEqual(evidence.vehicle_mode(self._state(2, shift)), "Standby", shift)
+
+    def test_the_reported_mode_stands_when_the_gear_agrees_or_is_missing(self):
+        self.assertEqual(evidence.vehicle_mode(self._state(0, "P")), "Parked")
+        self.assertEqual(evidence.vehicle_mode(self._state(1, "P")), "Standby")
+        self.assertEqual(evidence.vehicle_mode(self._state(2, "D")), "Driving")
+        self.assertEqual(evidence.vehicle_mode(self._state(1)), "Standby")
+        self.assertEqual(evidence.vehicle_mode(self._state(2)), "Driving")
+
+    def test_nothing_readable_is_no_mode(self):
+        self.assertIsNone(evidence.vehicle_mode(self._state()))
+        self.assertIsNone(evidence.vehicle_mode(self._state(7, "P")))
+        self.assertIsNone(evidence.vehicle_mode(self._state(None, "?")))
+        self.assertIsNone(evidence.vehicle_mode(None))
+        self.assertIsNone(evidence.vehicle_mode({}))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
