@@ -22,6 +22,7 @@ from homeassistant.helpers.event import (
 
 from . import poll_status
 from .charge_port import charge_port_state_for
+from .drive_evidence import vehicle_mode
 from .const import DOMAIN, SENSOR_DESCRIPTIONS, XPengSensorEntityDescription
 from .coordinator import XPengDataCoordinator
 from .display_units import (
@@ -84,12 +85,24 @@ async def async_setup_entry(
     charge_port_description = next(
         (d for d in SENSOR_DESCRIPTIONS if d.key == "slow_charge_port"), None
     )
+    # Vehicle mode is checked against the gear block, which the plain
+    # `value_fn` cannot see either; it gets its own entity class below.
     entities: list[SensorEntity] = [
         XPengSensor(coordinator, description, tyre_pressure_unit)
         for description in SENSOR_DESCRIPTIONS
         if description.key != "slow_charge_port"
+        and description.key != "vehicle_mode"
         and include_legacy_entity(entry, policy, "sensor", description.key)
     ]
+    vehicle_mode_description = next(
+        (d for d in SENSOR_DESCRIPTIONS if d.key == "vehicle_mode"), None
+    )
+    if vehicle_mode_description is not None and include_legacy_entity(
+        entry, policy, "sensor", vehicle_mode_description.key
+    ):
+        entities.append(
+            XPengVehicleModeSensor(coordinator, vehicle_mode_description)
+        )
     if charge_port_description is not None and include_legacy_entity(
         entry, policy, "sensor", charge_port_description.key
     ):
@@ -215,6 +228,22 @@ class XPengChargePortSensor(XPengSensor):
             self.entity_description.device_class == SensorDeviceClass.ENUM
             and value not in (self.entity_description.options or ())
         ):
+            return None
+        return value
+
+
+class XPengVehicleModeSensor(XPengSensor):
+    """Vehicle mode, corrected by the gear the car reported last.
+
+    ``ext.vehicleMode`` only comes with a full state, and the partials a car
+    sends while driving are merged onto the last one, so on its own the sensor
+    kept the mode from before the drive. See ``drive_evidence.vehicle_mode``.
+    """
+
+    @property
+    def native_value(self) -> Any:
+        value = vehicle_mode(self.coordinator.data)
+        if value not in (self.entity_description.options or ()):
             return None
         return value
 
