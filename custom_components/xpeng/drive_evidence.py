@@ -350,3 +350,46 @@ class FixTracker:
         if self.fixed_at is None:
             return None
         return max(0.0, now - self.fixed_at)
+
+
+#: ``const.VEHICLE_MODES`` labels, repeated here so this module stays free of
+#: Home Assistant imports and can be tested on its own.
+_VEHICLE_MODE_LABELS: dict[int, str] = {0: "Parked", 1: "Standby", 2: "Driving"}
+
+
+def vehicle_mode(state: Any) -> str | None:
+    """The vehicle mode to show, checked against the gear the car reported.
+
+    ``instant.ext.vehicleMode`` only arrives with a full state. While the car
+    is driving it sends partials that carry ``instant.drive`` and no ``ext``,
+    and a partial is merged onto the last full state, so the merged ``ext`` is
+    whatever the car said before it set off. Measured on a G6 on 2026-12-18:
+    ``shift_state`` went P -> D -> P four times over two drives, with the GPS
+    and speed updating every 5 s, while Vehicle mode stayed "Standby" from
+    2026-12-12 throughout.
+
+    The gear block is refreshed by those partials, so it decides when the two
+    disagree: a gear other than P is Driving, and a held "Driving" with the gear
+    back in P is Standby (the car is on, in P). Otherwise the reported mode
+    stands. Unreadable values give None, never a guess.
+    """
+    content = state.get("msg_content") if isinstance(state, dict) else None
+    instant = content.get("instant") if isinstance(content, dict) else None
+    raw_mode = _as_float(_dig(instant, ("ext", "vehicleMode")))
+    mode = _VEHICLE_MODE_LABELS.get(int(raw_mode)) if raw_mode is not None else None
+    shift = _dig(instant, ("drive", "shift_state"))
+    shift_park = _shift_park(shift)
+    if isinstance(shift, str) and shift.strip().upper() not in ("P", "D", "R", "N"):
+        shift_park = None  # an unknown label is not a gear
+    elif not isinstance(shift, str) and shift_park is False:
+        try:
+            if int(shift) not in (0, 1, 2):  # const.SHIFT_STATES: N, D, R
+                shift_park = None
+        except (TypeError, ValueError):
+            shift_park = None
+    if shift_park is False:
+        return _VEHICLE_MODE_LABELS[VEHICLE_MODE_DRIVING]
+    if shift_park is True and mode == _VEHICLE_MODE_LABELS[VEHICLE_MODE_DRIVING]:
+        return _VEHICLE_MODE_LABELS[1]
+    return mode
+
