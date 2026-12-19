@@ -247,6 +247,21 @@ class ClimateTests(unittest.IsolatedAsyncioTestCase):
                 await method()
         send.assert_not_called()
 
+    def test_a_sleeping_car_reads_off_like_the_binary_sensor(self):
+        # 2026-12-18 on a parked G6: after the car fell asleep the Climate binary
+        # sensor stayed off (hvac_on != 1) and the fan speed 0, while this
+        # entity went "unknown". Anything reported that is not 1 is off; only a
+        # missing value is unknown.
+        e, _ = self.make()
+        for value in (0, 2, 3, -1, "0"):
+            e.coordinator.data = state(hvac={"hvac_on": value})
+            self.assertEqual(e.hvac_mode, "off", value)
+            self.assertEqual(e.hvac_action, "off", value)
+        e.coordinator.data = state(hvac={"hvac_on": 1})
+        self.assertEqual(e.hvac_mode, "heat_cool")
+        e.coordinator.data = state(hvac={"hvac_on": None})
+        self.assertIsNone(e.hvac_mode)
+
     def test_unknown_mode_and_missing_temperatures_stay_unknown(self):
         e, _ = self.make()
         e.coordinator.data = state(hvac={})

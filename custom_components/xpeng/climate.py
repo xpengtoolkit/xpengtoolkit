@@ -123,9 +123,18 @@ class XPengClimate(XPengEntity, ClimateEntity):
 
     @property
     def hvac_mode(self) -> HVACMode | None:
-        return {0: HVACMode.OFF, 1: HVACMode.HEAT_COOL}.get(
-            self._get_hvac_value("hvac_on")
-        )
+        """On only for ``hvac_on == 1``, the same rule as the Climate binary sensor.
+
+        A parked G6 that has gone to sleep reports an ``hvac_on`` that is neither
+        0 nor 1: measured 2026-12-18, the Climate binary sensor stayed off and
+        the fan speed stayed 0, while this entity read "unknown" - 67 times
+        between 2026-12-10 and 2026-12-18, every time the car fell asleep. Only
+        a missing value is unknown.
+        """
+        value = self._get_hvac_value("hvac_on")
+        if value is None:
+            return None
+        return HVACMode.HEAT_COOL if value == 1 else HVACMode.OFF
 
     @property
     def hvac_action(self) -> HVACAction | None:
