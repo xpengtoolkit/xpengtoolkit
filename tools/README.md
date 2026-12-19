@@ -155,6 +155,22 @@ flow:
 | `probe_seat.py` | Measure what a seat command does on your own car, printing the state the car reports around each one. `--sequence` runs off, then heat 1/2/3 and ventilation 1/2/3; `--seat rear-left --scan-cmd-types` tries the rear candidates and names the state field each one moves, and `--cmd-type N` sends one you know. Worth running before trusting any of the seat code: `mode` is the level (0 = off, 1/2/3), `cmd_type` is 1 = driver / 0 = passenger / 3 = left rear / 4 = right rear (measured 2026-10-14 - the scan re-derives the rear two on a car that differs), and the car must be woken after a command or it reports nothing, because a seat command takes 7-50 s to show up. |
 
 
+## Building the release ZIP
+
+The Marketplace and HACS install the integration from the release asset
+`xpeng.zip` (`hacs.json`: `zip_release: true`, `filename: xpeng.zip`) and show
+a download count only for that asset. Before each release, run:
+
+```bash
+python3 tools/build_release_zip.py --version 0.7.20   # the tag being released
+```
+
+It writes `dist/xpeng.zip` (never committed), with the integration's files at
+the zip root and no `__pycache__`, `*.pyc`, certificates or token files; it fails
+when the manifest version differs from the tag. Attach it to the release:
+`gh release create 0.7.20 --notes-file <file> dist/xpeng.zip`. A release without
+the asset will not install once its tag's `hacs.json` sets `zip_release`.
+
 ## Recording the CAN stream, and decoding it offline
 
 `mqtt_topic_discovery: true` subscribes to the known CAN topics, and

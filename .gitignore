@@ -23,6 +23,9 @@ venv/
 # credentials and the Home Assistant token.
 .env
 
+# Release assets built by tools/build_release_zip.py
+dist/
+
 # OS / editors
 .DS_Store
 .idea/
