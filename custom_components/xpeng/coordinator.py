@@ -241,6 +241,11 @@ class XPengDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         #: that - the cloud's own snapshot is older than ours - so it is
         #: evidence for the watchdog's bounded cloud-stall escalation instead.
         self.last_widget_behind_at: float = 0.0
+        #: When the REST-fallback widget merge was last adopted. Not
+        #: ``last_data_timestamp``: that clock stays MQTT-only on purpose (the
+        #: silence watchdog reads it), but the local recorder needs to know a
+        #: merge is fresh even after a day of a silent push fanout (#54).
+        self.last_rest_merge_at: float = 0.0
         #: The last position that was actually a GPS fix, and how old it is.
         #: ``interval.drive.coordValid`` says whether a frame's coordinates are a
         #: current fix or the car's last known position; see drive_evidence.py.
@@ -1331,6 +1336,7 @@ class XPengDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # attribute reports).
         # The widget is usable again; the cloud-stall evidence is spent.
         self.last_widget_behind_at = 0.0
+        self.last_rest_merge_at = time.time()
         if door_overlay:
             self.door_data_timestamp = now
         # Teach the MQTT client's partial-merge baseline what the merge just

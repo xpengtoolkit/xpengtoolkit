@@ -206,13 +206,27 @@ class CardataRecorder:
             return
         stamp = getattr(self.coordinator, "last_data_timestamp", None)
         now = time.time()
-        if stamp is None:
+        # Issue #54: a REST-fallback merge is a fresh cloud reading, but it
+        # deliberately does not touch ``last_data_timestamp`` (the silence
+        # watchdog owns that clock). After 24 h of a silent push stream every
+        # merged widget frame was therefore treated as a restored cache and the
+        # panel stopped updating while the entities kept following the widget.
+        # The merge stamps its own time, which only the recorder reads.
+        fresh = []
+        if stamp is not None:
+            try:
+                fresh.append(stamp.timestamp())
+            except (AttributeError, ValueError, OSError):
+                pass
+        rest_merge = getattr(self.coordinator, "last_rest_merge_at", None)
+        if rest_merge:
+            try:
+                fresh.append(float(rest_merge))
+            except (TypeError, ValueError):
+                pass
+        if not fresh:
             return
-        try:
-            age = now - stamp.timestamp()
-        except (AttributeError, ValueError, OSError):
-            return
-        if age > MAX_FRAME_AGE_SECONDS:
+        if now - max(fresh) > MAX_FRAME_AGE_SECONDS:
             # Restored cache or a stale widget: not evidence of the car now.
             return
         source = "mqtt" if isinstance(data.get("msg_content"), Mapping) else "rest"
@@ -390,9 +404,20 @@ class CardataRecorder:
         end = int(now)
         start = int((datetime.fromtimestamp(now, self.tz) - timedelta(days=REBUILD_DAYS)).timestamp())
         with cardata_store.opened(self.store_path) as conn:
+            # Issue #54: a trip that started before the window but ends inside
+            # it used to be re-derived from a truncated sample set every time
+            # the window's start moved (every 5 minutes), each copy inserted
+            # while the full row survived - overlapping trips, ~45 for one day.
+            # Start the rebuild at the earliest row the window touches, and at
+            # any overlapping pair, so one pass replaces the whole cluster.
+            start = cardata_store.rebuild_start(conn, self.vin, start, end)
             samples = cardata_store.samples_between(conn, self.vin, start, end)
             if not samples:
                 return
+            # Never delete rows older than the first sample we hold: they
+            # cannot be re-derived, so they must keep standing.
+            if int(samples[0]["ts"]) > start:
+                start = int(samples[0]["ts"])
             trips, tracks = cardata_derive.segment_trips(
                 samples, capacity_kwh=self.capacity_kwh
             )

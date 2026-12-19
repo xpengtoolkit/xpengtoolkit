@@ -75,6 +75,8 @@ class FakeCoordinator:
         self.last_frame_since_stub = None
         self.last_full_at = None
         self.poll_status = {}
+        # Set by the coordinator when a REST-fallback widget merge is adopted.
+        self.last_rest_merge_at = 0.0
 
     def async_add_listener(self, callback):
         self._listeners.append(callback)
@@ -157,6 +159,30 @@ class RecorderTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_stale_frame_is_not_written(self):
         self.coordinator.push(frame(soc=70), age_seconds=2 * 24 * 3600)
+        await self.recorder.async_stop()
+        self.assertEqual(self._rows(), [])
+
+    async def test_a_rest_merge_after_a_day_of_silence_is_recorded(self):
+        """Issue #54: the widget merge is fresh though MQTT has been quiet 2 days.
+
+        ``last_data_timestamp`` stays MQTT-only on purpose (the silence watchdog
+        reads it), so the recorder used to treat every merged widget frame as a
+        restored cache once the fan-out had been silent for 24 h - and the panel
+        stopped updating while the entities kept following the widget.
+        """
+        self.coordinator.push(frame(soc=70), age_seconds=2 * 24 * 3600)
+        self.coordinator.last_rest_merge_at = time.time()
+        self.coordinator.push(
+            frame(soc=71, odometer=12004.0), age_seconds=2 * 24 * 3600
+        )
+        await self.recorder.async_stop()
+        rows = self._rows()
+        self.assertEqual([row["soc"] for row in rows], [71.0])
+
+    async def test_an_old_rest_merge_is_not_recorded(self):
+        self.coordinator.push(frame(soc=70), age_seconds=3 * 24 * 3600)
+        self.coordinator.last_rest_merge_at = time.time() - 2 * 24 * 3600
+        self.coordinator.push(frame(soc=71), age_seconds=3 * 24 * 3600)
         await self.recorder.async_stop()
         self.assertEqual(self._rows(), [])
 
@@ -305,6 +331,120 @@ class RecorderTest(unittest.IsolatedAsyncioTestCase):
             self.coordinator.push(frame(soc=soc))
         await self.recorder.async_stop()
         self.assertEqual(len(self._rows()), 3)
+
+
+T0 = 1_700_000_000
+
+
+class RebuildBoundaryTest(unittest.TestCase):
+    """Issue #54: the sliding 3-day rebuild window must not mint duplicates.
+
+    The recorder re-derives trips and charges from ``now - REBUILD_DAYS`` every
+    five minutes. Replacing only rows whose *start* is inside the window meant
+    that once the window's start slid into a drive, every rebuild derived a
+    shorter trip that started later and ended at the same point, inserted it,
+    and left the full row (its start now before the window) in place: ~45
+    overlapping trips for one 15 Dec drive, and the 30-day distance inflated
+    roughly ten times.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = f"{self.tmp.name}/cardata.db"
+        self.coordinator = FakeCoordinator()
+        self.recorder = recorder_module.CardataRecorder(
+            hass=FakeHass(),
+            vin=VIN,
+            coordinator=self.coordinator,
+            store_path=self.path,
+            capacity_kwh=87.5,
+            timezone_obj=timezone.utc,
+            rate=0.30,
+            currency="AUD",
+            name="G6",
+        )
+
+    def _insert(self, rows):
+        with store.opened(self.path) as conn:
+            store.insert_samples(conn, rows)
+
+    def _trips(self):
+        with store.opened(self.path) as conn:
+            return store.trips_between(conn, VIN, 0, 2**40)
+
+    def _charges(self):
+        with store.opened(self.path) as conn:
+            return store.charges_between(conn, VIN, 0, 2**40)
+
+    @staticmethod
+    def _polled(ts, odo, soc=70.0):
+        return {
+            "vin": VIN, "ts": ts, "soc": soc, "range_km": None,
+            "odometer_km": odo, "speed_kmh": 0.0, "power_kw": 0.0,
+            "lat": None, "lon": None, "heading": None, "charging": 0,
+            "plugged": 0, "shift": "P", "source": "rest",
+        }
+
+    def _drive(self):
+        """Ten REST-polled samples, 5 minutes apart, 2 km each - a 18 km drive."""
+        return [
+            self._polled(T0 + i * 300, 14784.0 + i * 2.0, 73.0 - i)
+            for i in range(10)
+        ]
+
+    def test_the_sliding_window_does_not_mint_duplicate_trips(self):
+        self._insert(self._drive())
+        # First while the window still starts before the drive: the full trip.
+        self.recorder._rebuild(T0 + 3 * 86400 - 3600)
+        self.assertEqual([t["started_at"] for t in self._trips()], [T0])
+        # Now the 3-day window's start has slid into the drive, twice, as it
+        # does every five minutes.
+        self.recorder._rebuild(T0 + 3 * 86400 + 1200)
+        self.recorder._rebuild(T0 + 3 * 86400 + 1500)
+        trips = self._trips()
+        self.assertEqual(len(trips), 1)
+        self.assertEqual(trips[0]["started_at"], T0)
+        self.assertEqual(trips[0]["distance_km"], 18.0)
+
+    def test_a_rebuilt_charge_is_not_duplicated_either(self):
+        start = T0 + 40_000
+        rows = [
+            dict(
+                self._polled(start + i * 60, 14800.0, 40.0 + i * 2.0),
+                charging=1, plugged=1, power_kw=7.0,
+            )
+            for i in range(11)
+        ]
+        self._insert(rows)
+        self.recorder._rebuild(start + 3 * 86400 - 3600)
+        self.assertEqual([c["started_at"] for c in self._charges()], [start])
+        self.recorder._rebuild(start + 3 * 86400 + 300)
+        self.recorder._rebuild(start + 3 * 86400 + 600)
+        charges = self._charges()
+        self.assertEqual(len(charges), 1)
+        self.assertEqual(charges[0]["started_at"], start)
+
+    def test_a_store_damaged_by_the_old_window_heals(self):
+        samples = self._drive()
+        self._insert(samples)
+        derive = package.cardata_derive
+        full, _ = derive.segment_trips(samples)
+        partial, _ = derive.segment_trips(samples[4:])
+        self.assertEqual(len(full), 1)
+        self.assertEqual(len(partial), 1)
+        # What the old sliding window left behind: the full trip and a copy
+        # that starts later and overlaps it.
+        with store.opened(self.path) as conn:
+            store.replace_trips(conn, VIN, 0, 2**40, full + partial, {})
+        self.assertEqual(len(self._trips()), 2)
+        # A rebuild a day later, when a 3-day window no longer touches the
+        # drive: the overlap itself pulls the pair into the rebuild.
+        self.recorder._rebuild(T0 + 5 * 86400)
+        trips = self._trips()
+        self.assertEqual(len(trips), 1)
+        self.assertEqual(trips[0]["started_at"], T0)
+        self.assertEqual(trips[0]["distance_km"], 18.0)
 
 
 if __name__ == "__main__":

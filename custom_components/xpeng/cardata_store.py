@@ -569,6 +569,45 @@ def delete_wakes_before(conn: sqlite3.Connection, vin: str, cutoff: int) -> int:
     return conn.total_changes - before
 
 
+def rebuild_start(
+    conn: sqlite3.Connection, vin: str, start: int, end: int
+) -> int:
+    """The earliest start a live rebuild must cover (issue #54).
+
+    ``replace_trips`` and ``replace_charges`` delete only rows whose *start*
+    falls inside the window they are given. A row that began before the window
+    but still overlaps it would be re-derived from a truncated sample set while
+    the original row stayed: every rebuild added another overlapping copy
+    (~45 trips for one 15 Dec drive, measured 2026-12-18). So a rebuild starts
+    at the earliest existing live row that overlaps the window.
+
+    A store already damaged this way has overlapping live rows that no longer
+    overlap a 3-day window; an overlapping pair is therefore also pulled into
+    the rebuild, so one pass replaces the whole cluster with the trip the
+    samples actually describe.
+    """
+    earliest = int(start)
+    for table in ("trips", "charges"):
+        row = conn.execute(
+            f"SELECT MIN(started_at) AS started FROM {table} "
+            "WHERE vin = ? AND origin = 'live' "
+            "AND started_at < ? AND ended_at > ?",
+            (vin, end, start),
+        ).fetchone()
+        if row is not None and row["started"] is not None:
+            earliest = min(earliest, int(row["started"]))
+        row = conn.execute(
+            f"SELECT MIN(a.started_at) AS started FROM {table} a "
+            f"JOIN {table} b ON a.vin = b.vin AND a.id != b.id "
+            "WHERE a.vin = ? AND a.origin = 'live' AND b.origin = 'live' "
+            "AND a.started_at < b.ended_at AND b.started_at < a.ended_at",
+            (vin,),
+        ).fetchone()
+        if row is not None and row["started"] is not None:
+            earliest = min(earliest, int(row["started"]))
+    return earliest
+
+
 def replace_trips(
     conn: sqlite3.Connection,
     vin: str,
