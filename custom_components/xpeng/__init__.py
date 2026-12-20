@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import CALLBACK_TYPE, HomeAssistant
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers.event import async_call_later, async_track_time_interval
 from homeassistant.helpers.storage import Store
 
@@ -1078,6 +1078,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # long silence: a stub is the sleeping car's "nothing new", so a full state
     # right after it is a wake even if the last frame was only minutes ago.
     mqtt_client.set_stub_callback(coordinator.note_stub_answer)
+    # The activity state (issue #51) reads only the cloud's own empty answer
+    # (no instant, no interval) as "the car did not respond": the "nothing new
+    # to merge" stub above also comes from a car that is awake and answering.
+    mqtt_client.set_no_car_answer_callback(
+        lambda: hass.loop.call_soon_threadsafe(coordinator.note_activity_stub)
+    )
+    # The activity state (issue #51) counts force-uploads that go unanswered;
+    # requests are published from executor threads, so hop to the loop.
+    mqtt_client.set_request_callback(
+        lambda force: hass.loop.call_soon_threadsafe(
+            coordinator.note_activity_request, force
+        )
+    )
     # The REST fallback merge happens in the coordinator, so the client's own
     # partial-merge baseline has to be told about it - otherwise the next
     # charge-less partial re-broadcasts the pre-merge snapshot over it.
@@ -1417,6 +1430,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     cancel_timer = async_track_time_interval(
         hass, _send_periodic_query, timedelta(seconds=scan_interval)
+    )
+    # Time alone moves the activity state too (a stub that nothing followed,
+    # motion evidence running out, a car gone quiet): re-derive it on a tick.
+    @callback
+    def _activity_tick(_now: Any) -> None:
+        coordinator.update_activity()
+
+    entry.async_on_unload(
+        async_track_time_interval(hass, _activity_tick, timedelta(seconds=30))
     )
 
     # Seed the polling-status sensors with the two cadences and the timer's own

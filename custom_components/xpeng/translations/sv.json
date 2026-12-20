@@ -449,6 +449,18 @@
       "polling_status": {
         "name": "Avfrågningsstatus"
       },
+      "vehicle_activity": {
+        "name": "Fordonsaktivitet",
+        "state": {
+          "asleep": "Sover",
+          "awake": "Vaken",
+          "on_in_p": "På, i P",
+          "not_ready": "Inte redo",
+          "driving": "Kör",
+          "charging": "Laddar",
+          "not_answering": "Svarar inte"
+        }
+      },
       "next_poll": {
         "name": "Nästa avfrågning"
       },

@@ -449,6 +449,18 @@
       "polling_status": {
         "name": "Stav dopytovania"
       },
+      "vehicle_activity": {
+        "name": "Aktivita vozidla",
+        "state": {
+          "asleep": "Spí",
+          "awake": "Prebudené",
+          "on_in_p": "Zapnuté, v P",
+          "not_ready": "Nepripravené",
+          "driving": "Jazda",
+          "charging": "Nabíja sa",
+          "not_answering": "Neodpovedá"
+        }
+      },
       "next_poll": {
         "name": "Ďalšie dopytovanie"
       },

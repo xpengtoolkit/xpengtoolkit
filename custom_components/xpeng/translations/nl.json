@@ -449,6 +449,18 @@
       "polling_status": {
         "name": "Pollingstatus"
       },
+      "vehicle_activity": {
+        "name": "Voertuigactiviteit",
+        "state": {
+          "asleep": "Slaapt",
+          "awake": "Wakker",
+          "on_in_p": "Aan, in P",
+          "not_ready": "Niet gereed",
+          "driving": "Rijdt",
+          "charging": "Laadt",
+          "not_answering": "Antwoordt niet"
+        }
+      },
       "next_poll": {
         "name": "Volgende polling"
       },
