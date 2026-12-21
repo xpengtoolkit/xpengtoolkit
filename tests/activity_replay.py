@@ -15,6 +15,9 @@ coordinator would see, in order and with their times in seconds:
   interval; the stubs ``mqtt_client`` already refuses as data, such as a
   repeated interval, never reach the tracker);
 * ``widget`` - a REST widget sample (motion, battery, lock and climate);
+* ``hint`` - the ``xpeng.charging_hint`` service armed for some seconds. Not an
+  observation of the car: the tracker ignores it, and the views keep it out
+  of ``is_charging`` (it only raises the request cadence);
 * ``tick`` - a timer firing with nothing new.
 
 Each sequence is one seen in logs from real cars, with the values that
@@ -162,6 +165,9 @@ class Replay:
     def widget(self, t: float, **kw: Any) -> "Replay":
         return self._step(t, "widget", **kw)
 
+    def hint(self, t: float, seconds: float) -> "Replay":
+        return self._step(t, "hint", seconds=seconds)
+
     def tick(self, t: float) -> "Replay":
         return self._step(t, "tick")
 
@@ -269,6 +275,21 @@ def shift_code_3_neither_ends_nor_shows_a_drive(r: Replay) -> None:
 
 
 @sequence
+def a_partial_without_a_drive_block_over_a_held_gear(r: Replay) -> None:
+    """Driving, then nothing with a drive block for a while; a partial
+    without its own drive block (1000 s) is merged onto the held state, whose
+    gear is still D; then P (1300 s).
+
+    The views count the held D as motion again (their clock is stamped at
+    1000 s); the state counts only a gear the frame reported itself, so its
+    drive has run out by then.
+    """
+    r.partial(0, frame(**ON, shift=D, speed=40))
+    r.partial(1000, frame(**ON, shift=D, speed=40), drive_reported=False)
+    r.full(1300, frame(**ON))
+
+
+@sequence
 def switching_off_ends_motion_evidence(r: Replay) -> None:
     r.full(0, frame(power_mode=1, igon=2))
     r.full(60, frame(power_mode=1, igon=2), odometer_advanced=True)
@@ -354,6 +375,24 @@ def power_without_a_cable_is_not_a_charge(r: Replay) -> None:
         charge_power=1638,
     ))
     r.partial(30, frame(power_mode=1, igon=2))
+
+
+@sequence
+def charge_power_alone_is_a_charge(r: Replay) -> None:
+    """An external charger (#50): interval charge power and no charging_state,
+    with nothing ruling out a cable, and no drive block. Then the power stops
+    (1800 s)."""
+    r.full(0, frame(shift=None, soc=60, charge_power=7.2))
+    r.partial(1800, frame(shift=None, soc=64, charge_power=0))
+
+
+@sequence
+def a_charging_hint_is_not_a_charge(r: Replay) -> None:
+    """A wallbox integration arms the charging hint (700 s) for a sleeping
+    car; the car reports its charge only at 1000 s."""
+    r.full(0, frame(soc=50)).tick(activity.QUIET_SECONDS + 1)
+    r.hint(700, seconds=900).tick(760)
+    r.full(1000, frame(soc=51, charging_state=2))
 
 
 @sequence
