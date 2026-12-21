@@ -295,6 +295,13 @@ class XPengMQTTClient:
         self._subscription_result_callback: Callable[[str, bool, str], None] | None = None
         self._notification_callback: Callable[[dict[str, Any]], None] | None = None
         self._command_feedback_callback: Callable[[dict[str, Any]], None] | None = None
+        # Told about every state request published (service_type 19), with
+        # whether it was a force-upload. Called from the publishing thread.
+        self._request_callback: Callable[[bool], None] | None = None
+        # Told when a request is answered by the cloud alone: an empty
+        # ``instant`` and no ``interval`` (283B), which is what comes back
+        # while the car itself does not respond. Called from the MQTT thread.
+        self._no_car_answer_callback: Callable[[], None] | None = None
         self._last_full_content: dict[str, Any] | None = None
         # The ``interval`` block exactly as the car last pushed it.
         # The REST fallback's adopt_state() rewrites the baseline, so a sleeping
@@ -570,6 +577,17 @@ class XPengMQTTClient:
     ) -> None:
         """Set callback for MQTT listener messages (topic, payload)."""
         self._listener_callback = callback
+
+    def set_request_callback(self, callback: Callable[[bool], None] | None) -> None:
+        """Set a callback told of each state request sent (True: force-upload).
+
+        Called from whichever thread published the request.
+        """
+        self._request_callback = callback
+
+    def set_no_car_answer_callback(self, callback: Callable[[], None] | None) -> None:
+        """Set a callback told of each answer that came from the cloud alone."""
+        self._no_car_answer_callback = callback
 
     def set_stub_callback(self, callback: Callable[[], None] | None) -> None:
         """Register the "the car answered with a stub" notification."""
@@ -984,6 +1002,13 @@ class XPengMQTTClient:
             "Sent command: service_type=%s msg_content=%s rc=%s msg_id=%s",
             service_type, msg_content, result.rc, msg_id,
         )
+        if service_type == 19 and result.rc == 0 and self._request_callback:
+            try:
+                self._request_callback(
+                    isinstance(msg_content, dict) and msg_content.get("cmd_type") == 2
+                )
+            except Exception:  # noqa: BLE001 - never break a publish
+                _LOGGER.debug("request callback failed", exc_info=True)
         return result.rc
 
     def send_command(
@@ -1531,6 +1556,13 @@ class XPengMQTTClient:
                         "no interval" if not pushed_interval
                         else "interval repeats the last push",
                     )
+                    if not pushed_interval and self._no_car_answer_callback:
+                        try:
+                            self._no_car_answer_callback()
+                        except Exception:  # noqa: BLE001 - never break ingest
+                            _LOGGER.debug(
+                                "no-car-answer callback failed", exc_info=True
+                            )
                     return
                 if not instant_has_data:
                     _LOGGER.debug(

@@ -449,6 +449,18 @@
       "polling_status": {
         "name": "État de l'interrogation"
       },
+      "vehicle_activity": {
+        "name": "Activité du véhicule",
+        "state": {
+          "asleep": "En veille",
+          "awake": "Éveillé",
+          "on_in_p": "Allumé, en P",
+          "not_ready": "Pas prêt",
+          "driving": "En conduite",
+          "charging": "En charge",
+          "not_answering": "Ne répond pas"
+        }
+      },
       "next_poll": {
         "name": "Prochaine interrogation"
       },

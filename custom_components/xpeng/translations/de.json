@@ -449,6 +449,18 @@
       "polling_status": {
         "name": "Abfragestatus"
       },
+      "vehicle_activity": {
+        "name": "Fahrzeugaktivität",
+        "state": {
+          "asleep": "Schläft",
+          "awake": "Wach",
+          "on_in_p": "An, in P",
+          "not_ready": "Nicht bereit",
+          "driving": "Fährt",
+          "charging": "Lädt",
+          "not_answering": "Antwortet nicht"
+        }
+      },
       "next_poll": {
         "name": "Nächste Abfrage"
       },
