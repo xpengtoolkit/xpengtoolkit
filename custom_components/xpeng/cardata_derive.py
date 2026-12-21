@@ -196,13 +196,32 @@ def cable_attached(charge: Mapping[str, Any]) -> bool:
     return connector in (1, 2, 3, 4, 5, 6)
 
 
+#: Fields a sample only knows when its frame carried a drive block (issue #54).
+#: The speed, gear and position live in ``interval.drive`` / ``instant.drive``;
+#: a REST widget merge overlays the widget's sections on the *last* state, so
+#: they are whatever the car pushed before the fan-out went quiet. Recorded as
+#: fresh, a stale "D" and a stale speed kept a parked afternoon as one
+#: continuous drive (12:42-14:08 + 23:11-00:23 -> one 11h 45m trip, 2026-12-20).
+#: The charger power in ``interval.charge`` is the same: the widget has no power.
+DRIVE_BLOCK_FIELDS: tuple[str, ...] = (
+    "speed_kmh", "shift", "lat", "lon", "heading", "power_kw",
+)
+
+
 def normalize_sample(
-    state: Any, *, vin: str, ts: int, source: str = "mqtt"
+    state: Any, *, vin: str, ts: int, source: str = "mqtt",
+    drive_fresh: bool = True,
 ) -> dict[str, Any] | None:
     """One telemetry row from a coordinator state, or None when it has nothing.
 
     A frame that carries no usable reading is not a sample: storing it would
     invent a parked instant between two real ones and split the trip it sits in.
+
+    ``drive_fresh`` is false when the state is a REST fallback merge, or a
+    partial frame that carried no drive block of its own (``has_drive_data``).
+    Those rows must not pass on the drive block they inherited from an older
+    frame - see ``DRIVE_BLOCK_FIELDS``. The odometer, SoC and range still count:
+    the odometer is how a polled drive is seen.
     """
     if not isinstance(state, Mapping):
         return None
@@ -296,6 +315,9 @@ def normalize_sample(
         "charge_time_ms": _number(charge_stats.get("chargeTime")),
         "source": source,
     }
+    if not drive_fresh:
+        for key in DRIVE_BLOCK_FIELDS:
+            row[key] = None
     # A frame with no reading beyond its timestamp is not worth a row.
     readings = (
         row["soc"], row["range_km"], row["odometer_km"], row["speed_kmh"],

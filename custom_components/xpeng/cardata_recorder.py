@@ -229,7 +229,20 @@ class CardataRecorder:
         if now - max(fresh) > MAX_FRAME_AGE_SECONDS:
             # Restored cache or a stale widget: not evidence of the car now.
             return
-        source = "mqtt" if isinstance(data.get("msg_content"), Mapping) else "rest"
+        # A new car frame bumps frame_seq; a REST widget merge and any other
+        # REST notification re-sends the held state without one. The difference
+        # matters because the merged state still carries the last pushed drive
+        # block: recorded as fresh, a stale "D"/speed turned a parked evening
+        # into one long drive and merged two trips (issue #54, 2026-12-20).
+        frame_at = getattr(self.coordinator, "last_frame_at", None)
+        frame_seq = int(getattr(self.coordinator, "frame_seq", 0) or 0)
+        fresh_frame = frame_at is not None and frame_seq != self._last_frame_seq
+        # A partial without its own drive block has nothing to say about speed
+        # or gear either - the coordinator carries the flag from the frame.
+        drive_fresh = fresh_frame and bool(
+            getattr(self.coordinator, "last_frame_has_drive_data", True)
+        )
+        source = "mqtt" if fresh_frame else "rest"
         # One row per second: two activity transitions inside the same second
         # (plug in, start charging) are both real, and the table's key would
         # otherwise silently keep only the first.
@@ -237,7 +250,7 @@ class CardataRecorder:
         if self._last_stored_ts is not None and ts <= self._last_stored_ts:
             ts = self._last_stored_ts + 1
         sample = cardata_derive.normalize_sample(
-            data, vin=self.vin, ts=ts, source=source
+            data, vin=self.vin, ts=ts, source=source, drive_fresh=drive_fresh
         )
         if sample is None:
             return

@@ -250,6 +250,67 @@ class TripTest(unittest.TestCase):
         self.assertAlmostEqual(trips[0]["distance_km"], 50.0, places=3)
 
 
+class RestMergeStaleDriveTest(unittest.TestCase):
+    """Issue #54: a REST merge must not pass on the drive block it inherited.
+
+    Reported 2026-12-21: two drives of 20 Dec, 12:42-14:08 and 23:11-00:23,
+    became one trip of "11h 45m moving". A REST widget merge overlays the
+    widget's sections onto the last pushed state, so speed and gear in it are
+    whatever the car said before the push stream went quiet - a stale D turned
+    a parked afternoon into one continuous drive. A partial frame without its
+    own drive block has nothing to say about them either.
+    """
+
+    def test_a_rest_merge_clears_the_drive_fields_it_inherited(self):
+        row = derive.normalize_sample(
+            mqtt_frame(odometer=14784.0, speed=40.0, shift=1, power=7.0),
+            vin=VIN, ts=1, drive_fresh=False,
+        )
+        for key in ("speed_kmh", "shift", "lat", "lon", "heading", "power_kw"):
+            self.assertIsNone(row[key], key)
+        self.assertEqual(row["odometer_km"], 14784.0)
+        # A frame that carried its own drive block keeps them.
+        fresh = derive.normalize_sample(
+            mqtt_frame(odometer=14784.0, speed=40.0, shift=1, power=7.0),
+            vin=VIN, ts=1,
+        )
+        self.assertEqual(fresh["speed_kmh"], 40.0)
+        self.assertEqual(fresh["shift"], "D")
+
+    def test_a_stale_gear_cannot_merge_two_drives(self):
+        def drive(first_ts, first_odo):
+            return [
+                derive.normalize_sample(
+                    mqtt_frame(odometer=first_odo + i * 0.4, speed=40.0, shift=1),
+                    vin=VIN, ts=first_ts + i * 30,
+                )
+                for i in range(11)
+            ]
+
+        first = drive(0, 100.0)        # 0..300
+        second = drive(8000, 104.0)    # 8000..8300
+        stale_state = mqtt_frame(odometer=104.0, speed=40.0, shift=1)
+
+        gap_fresh = [
+            derive.normalize_sample(
+                stale_state, vin=VIN, ts=420 + i * 120, drive_fresh=False,
+            )
+            for i in range(63)         # 420..7860, every 2 minutes
+        ]
+        trips, _ = derive.segment_trips(first + gap_fresh + second)
+        self.assertEqual([trip["started_at"] for trip in trips], [0, 8000])
+        self.assertEqual(trips[0]["ended_at"], 300)
+
+        # Before the fix the gap samples kept the stale D and speed, so the
+        # run never ended and the report's one 11h 45m trip came out.
+        gap_stale = [
+            derive.normalize_sample(stale_state, vin=VIN, ts=420 + i * 120)
+            for i in range(63)
+        ]
+        merged, _ = derive.segment_trips(first + gap_stale + second)
+        self.assertEqual(len(merged), 1)
+
+
 class PolledDriveTest(unittest.TestCase):
     """Issue #48: a drive seen only through REST polling is still a trip.
 

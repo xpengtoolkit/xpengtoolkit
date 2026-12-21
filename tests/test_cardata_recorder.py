@@ -99,19 +99,23 @@ class FakeCoordinator:
             callback()
 
 
-def frame(*, soc=60, odometer=12000.0, charging=False, power=0.0):
+def frame(*, soc=60, odometer=12000.0, charging=False, power=0.0,
+          shift=None, speed=None):
+    instant = {
+        "charge": {
+            "battery_soc": soc,
+            "charging_state": 2 if charging else 0,
+        },
+        "odometer": {"total_mileage": odometer},
+    }
+    if shift is not None:
+        instant["drive"] = {"shift_state": shift}
+    interval = {"charge": {"power": power}}
+    if speed is not None:
+        interval["drive"] = {"speed": speed}
     return {
         "vin": VIN,
-        "msg_content": {
-            "instant": {
-                "charge": {
-                    "battery_soc": soc,
-                    "charging_state": 2 if charging else 0,
-                },
-                "odometer": {"total_mileage": odometer},
-            },
-            "interval": {"charge": {"power": power}},
-        },
+        "msg_content": {"instant": instant, "interval": interval},
     }
 
 
@@ -161,6 +165,51 @@ class RecorderTest(unittest.IsolatedAsyncioTestCase):
         self.coordinator.push(frame(soc=70), age_seconds=2 * 24 * 3600)
         await self.recorder.async_stop()
         self.assertEqual(self._rows(), [])
+
+    async def test_a_rest_merge_does_not_carry_the_stale_gear_forward(self):
+        """Issue #54: the widget merge inherited the last pushed D/speed."""
+        self.coordinator.push(
+            frame(odometer=12000.0, shift=1, speed=40.0), kind="full"
+        )
+        # A REST widget merge: a new odometer reading, no new car frame.
+        self.coordinator.push(
+            frame(odometer=12002.0, shift=1, speed=40.0)
+        )
+        await self.recorder.async_stop()
+        rows = self._rows()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["shift"], "D")
+        self.assertIsNone(rows[1]["shift"])
+        self.assertIsNone(rows[1]["speed_kmh"])
+        self.assertEqual(rows[1]["odometer_km"], 12002.0)
+        self.assertEqual(rows[1]["source"], "rest")
+
+    async def test_a_partial_without_a_drive_block_does_not_claim_the_old_gear(self):
+        self.coordinator.push(
+            frame(odometer=12000.0, shift=1, speed=40.0), kind="full"
+        )
+        self.coordinator.last_frame_has_drive_data = False
+        self.coordinator.push(
+            frame(odometer=12002.0, shift=1, speed=40.0), kind="partial"
+        )
+        await self.recorder.async_stop()
+        rows = self._rows()
+        self.assertEqual(rows[0]["shift"], "D")
+        self.assertIsNone(rows[1]["shift"])
+        self.assertIsNone(rows[1]["speed_kmh"])
+
+    async def test_a_partial_with_its_own_drive_block_still_reports_the_gear(self):
+        self.coordinator.push(
+            frame(odometer=12000.0, shift=1, speed=40.0), kind="full"
+        )
+        self.coordinator.last_frame_has_drive_data = True
+        self.coordinator.push(
+            frame(odometer=12002.0, shift=1, speed=45.0), kind="partial"
+        )
+        await self.recorder.async_stop()
+        rows = self._rows()
+        self.assertEqual(rows[1]["shift"], "D")
+        self.assertEqual(rows[1]["speed_kmh"], 45.0)
 
     async def test_a_rest_merge_after_a_day_of_silence_is_recorded(self):
         """Issue #54: the widget merge is fresh though MQTT has been quiet 2 days.

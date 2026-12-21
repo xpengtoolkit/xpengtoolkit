@@ -194,6 +194,9 @@ class XPengDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         #: awake. ``frame_seq`` lets a listener tell a fresh frame from a second
         #: notification for the same one.
         self.frame_seq: int = 0
+        #: Whether the last accepted frame carried its own drive block; the
+        #: local recorder clears the inherited drive fields when it did not.
+        self.last_frame_has_drive_data: bool = True
         self.last_frame_at: float | None = None
         self.last_frame_kind: str | None = None
         self.last_frame_bytes: int | None = None
@@ -525,6 +528,10 @@ class XPengDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Absent means the frame is treated as carrying a drive block; MQTT
         # partials without their own drive block send False.
         has_drive_data = data.pop("has_drive_data", True)
+        # For the local recorder: a sample of this frame may carry speed/gear
+        # only when the frame itself (or a state it replaced) reported them
+        # (#54). A partial without a drive block has nothing to say about them.
+        self.last_frame_has_drive_data = has_drive_data
         # Held before anything below replaces it: whether this frame moved an
         # energy value is decided against the state it is replacing.
         previous = self._last_full_data
