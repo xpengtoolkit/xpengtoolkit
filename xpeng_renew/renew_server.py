@@ -772,16 +772,28 @@ def _credentials_entity() -> str:
 
     ``binary_sensor.xpeng_<VIN suffix>_credentials_valid`` - the same suffix the entry
     title uses - so with a VIN in the pair it costs one small request. Without one,
-    /states is scanned once and the answer kept.
+    or when that id does not exist, /states is scanned once and the answer kept.
+
+    The VIN-derived id is only a guess at the default: an install that renamed its
+    entities (``binary_sensor.xpeng_g6_credentials_valid``) has no such entity, and
+    taking the guess on trust made every check a 404 that read as "still valid". The
+    scheduler then never saw a dead login and waited out the whole interval - measured
+    2026-12-22, when restarts kept resetting that interval and the car stayed dark
+    until a renewal was forced by hand.
     """
     if _CREDENTIALS_ENTITY:
         return _CREDENTIALS_ENTITY[0]
     vin = _vin_from_pair(PAIR_DIR)
     if vin:
-        _CREDENTIALS_ENTITY.append(
-            "binary_sensor.xpeng_%s_credentials_valid" % vin[-6:].lower()
-        )
-        return _CREDENTIALS_ENTITY[0]
+        guess = "binary_sensor.xpeng_%s_credentials_valid" % vin[-6:].lower()
+        status, _body = _core_json("/states/%s" % guess, method="GET")
+        if status == 200:
+            _CREDENTIALS_ENTITY.append(guess)
+            return _CREDENTIALS_ENTITY[0]
+        if status != 404:
+            # Home Assistant did not answer (restarting, unreachable): try again on
+            # the next tick rather than settle on a scan that could not run either.
+            return ""
     status, body = _core_json("/states", method="GET")
     if status == 200 and isinstance(body, list):
         for state in body:
