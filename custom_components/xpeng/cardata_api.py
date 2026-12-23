@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from datetime import datetime, timezone
 from typing import Any
 
@@ -259,6 +260,65 @@ class CardataChargingView(_CardataView):
         return card
 
 
+class CardataChargeCostView(_CardataView):
+    """Save (or clear) what one charge actually cost (issue #58).
+
+    The household rate in the settings prices every charge the same; a public
+    or free charger did not. The total goes in the charge row's ``cost`` column
+    (``currency`` too), which the live rebuild preserves by charge id. Clearing
+    it - an empty or null ``cost`` - returns the charge to the configured rate.
+    Admin-only, like the settings it stands beside.
+    """
+
+    url = "/api/xpeng/cardata/charge_cost"
+    name = "api:xpeng:cardata:charge_cost"
+
+    async def post(self, request: web.Request) -> web.Response:
+        user = request.get("hass_user")
+        if user is not None and not getattr(user, "is_admin", False):
+            raise web.HTTPForbidden(reason="Administrator only")
+        recorder = self._recorder(request)
+        try:
+            body = await request.json()
+        except ValueError:
+            raise web.HTTPBadRequest(reason="Expected a JSON body") from None
+        if not isinstance(body, dict):
+            raise web.HTTPBadRequest(reason="Expected a JSON object")
+        charge_id = str(body.get("id") or "").strip()
+        if not charge_id:
+            raise web.HTTPBadRequest(reason="id is required")
+        raw = body.get("cost")
+        cost: float | None
+        if raw is None or (isinstance(raw, str) and not raw.strip()):
+            cost = None
+        elif isinstance(raw, bool):
+            raise web.HTTPBadRequest(reason="cost must be a number")
+        else:
+            try:
+                cost = float(raw)
+            except (TypeError, ValueError):
+                raise web.HTTPBadRequest(reason="cost must be a number") from None
+            if not math.isfinite(cost) or cost < 0 or cost > 100000:
+                raise web.HTTPBadRequest(reason="cost must be between 0 and 100000")
+            cost = round(cost, 2)
+
+        def apply() -> dict[str, Any] | None:
+            with cardata_store.opened(recorder.store_path) as conn:
+                if cardata_store.charge(conn, recorder.vin, charge_id) is None:
+                    return None
+                cardata_store.set_charge_cost(
+                    conn, recorder.vin, charge_id, cost,
+                    recorder.currency if cost is not None else None,
+                )
+                charge = cardata_store.charge(conn, recorder.vin, charge_id)
+            return analytics.charge_card(charge, recorder.rate, recorder.currency)
+
+        card = await self._read(apply)
+        if card is None:
+            raise web.HTTPNotFound(reason="Unknown charge")
+        return web.json_response(card)
+
+
 class CardataBatteryView(_CardataView):
     url = "/api/xpeng/cardata/battery"
     name = "api:xpeng:cardata:battery"
@@ -387,7 +447,7 @@ class CardataReportView(_CardataView):
             totals = cardata_store.totals(conn, recorder.vin)
         report = analytics.monthly_report(
             daily=daily, trips=trips, charges=charges,
-            rate=recorder.rate, currency=recorder.currency,
+            rate=recorder.rate, currency=recorder.currency, tz=recorder.tz,
         )
         report["period"] = {"from": first, "to": last, "days": days}
         report["lifetime"] = totals
@@ -672,6 +732,7 @@ VIEWS: tuple[type[_CardataView], ...] = (
     CardataOverviewView,
     CardataTripsView,
     CardataChargingView,
+    CardataChargeCostView,
     CardataBatteryView,
     CardataParkedView,
     CardataReportView,

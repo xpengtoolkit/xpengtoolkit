@@ -236,6 +236,7 @@ class StoreTest(unittest.TestCase):
             self.assertEqual(len(store.imports_recent(conn, 2)), 2)
 
     def test_vehicle_keeps_fields_it_is_not_given(self):
+
         with store.opened(self.path) as conn:
             store.upsert_vehicle(conn, VIN, name="G6", capacity_kwh=87.5)
             store.upsert_vehicle(conn, VIN, model="G6 Performance")
@@ -243,6 +244,72 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(held["name"], "G6")
         self.assertEqual(held["model"], "G6 Performance")
         self.assertEqual(held["capacity_kwh"], 87.5)
+
+
+def _charge(charge_id="charge:L1NNSGHA0SB000000:2000", started=2000, **overrides):
+    row = {
+        "id": charge_id, "vin": VIN, "started_at": started, "ended_at": started + 3600,
+        "energy_kwh": 20.0, "soc_start": 40, "soc_end": 70, "range_start_km": 200,
+        "range_end_km": 350, "peak_power_kw": 7.0, "avg_power_kw": 6.5,
+        "duration_s": 3600, "is_dc": 0, "odometer_km": 12000.0, "cost": None,
+        "currency": None, "start_lat": None, "start_lon": None, "estimated": 0,
+    }
+    row.update(overrides)
+    return row
+
+
+class ChargeCostTest(unittest.TestCase):
+    """Issue #58: what one charge actually cost, saved and kept across rebuilds."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = f"{self.tmp.name}/cardata.db"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _get(self, charge_id="charge:L1NNSGHA0SB000000:2000"):
+        with store.opened(self.path) as conn:
+            return store.charge(conn, VIN, charge_id)
+
+    def test_setting_and_clearing_the_total(self):
+        with store.opened(self.path) as conn:
+            store.replace_charges(conn, VIN, 0, 2**40, [_charge()], {})
+            self.assertTrue(
+                store.set_charge_cost(conn, VIN, "charge:L1NNSGHA0SB000000:2000", 12.5, "EUR")
+            )
+            self.assertFalse(store.set_charge_cost(conn, VIN, "charge:nope", 1.0, "EUR"))
+        row = self._get()
+        self.assertEqual(row["cost"], 12.5)
+        self.assertEqual(row["currency"], "EUR")
+        with store.opened(self.path) as conn:
+            self.assertTrue(
+                store.set_charge_cost(conn, VIN, "charge:L1NNSGHA0SB000000:2000", None)
+            )
+        self.assertIsNone(self._get()["cost"])
+        self.assertIsNone(self._get()["currency"])
+
+    def test_a_rebuild_keeps_the_saved_total(self):
+        with store.opened(self.path) as conn:
+            store.replace_charges(conn, VIN, 0, 2**40, [_charge(cost=12.5, currency="EUR")], {})
+            # The rebuild re-derives the charge with cost None, same id.
+            store.replace_charges(conn, VIN, 0, 2**40, [_charge()], {})
+        self.assertEqual(self._get()["cost"], 12.5)
+        self.assertEqual(self._get()["currency"], "EUR")
+
+    def test_a_free_charge_keeps_its_zero(self):
+        with store.opened(self.path) as conn:
+            store.replace_charges(conn, VIN, 0, 2**40, [_charge()], {})
+            store.set_charge_cost(conn, VIN, "charge:L1NNSGHA0SB000000:2000", 0.0, "EUR")
+            store.replace_charges(conn, VIN, 0, 2**40, [_charge()], {})
+        self.assertEqual(self._get()["cost"], 0.0)
+
+    def test_clearing_returns_the_charge_to_the_rate(self):
+        with store.opened(self.path) as conn:
+            store.replace_charges(conn, VIN, 0, 2**40, [_charge(cost=12.5, currency="EUR")], {})
+            store.set_charge_cost(conn, VIN, "charge:L1NNSGHA0SB000000:2000", None)
+            store.replace_charges(conn, VIN, 0, 2**40, [_charge()], {})
+        self.assertIsNone(self._get()["cost"])
 
 
 if __name__ == "__main__":

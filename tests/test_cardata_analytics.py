@@ -13,7 +13,7 @@ import importlib.util
 import pathlib
 import sys
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import _component  # noqa: E402
@@ -69,6 +69,31 @@ class CostTest(unittest.TestCase):
     def test_no_rate_means_no_cost(self):
         self.assertIsNone(analytics.cost_of([charge()], None))
         self.assertIsNone(analytics.cost_of([charge()], 0))
+
+    def test_a_saved_total_replaces_the_rate_for_that_charge(self):
+        """Issue #58: the total paid at a public charger wins over the rate."""
+        rows = [dict(charge(energy=10), cost=3.0, currency="EUR"), charge(energy=20)]
+        self.assertEqual(analytics.cost_of(rows, 0.30), 9.0)
+
+    def test_a_saved_zero_is_a_free_charge_not_missing(self):
+        rows = [dict(charge(energy=28.8), cost=0.0, currency="EUR")]
+        self.assertEqual(analytics.cost_of(rows, 0.30), 0.0)
+        self.assertEqual(analytics.cost_of(rows, None), 0.0)
+
+    def test_a_saved_total_can_be_priced_without_a_rate(self):
+        self.assertEqual(analytics.cost_of([dict(charge(), cost=5.0)], None), 5.0)
+
+    def test_the_charge_card_carries_the_saved_total(self):
+        card = analytics.charge_card(
+            dict(charge(energy=10), cost=2.5, currency="EUR"), 0.30, "AUD"
+        )
+        self.assertEqual(card["cost"], 2.5)
+        self.assertEqual(card["currency"], "EUR")
+        self.assertTrue(card["manual_cost"])
+        card = analytics.charge_card(charge(energy=10), 0.30, "AUD")
+        self.assertEqual(card["cost"], 3.0)
+        self.assertEqual(card["currency"], "AUD")
+        self.assertFalse(card["manual_cost"])
 
 
 class ByDayTest(unittest.TestCase):
@@ -137,6 +162,41 @@ class ReportTest(unittest.TestCase):
         self.assertEqual([month["month"] for month in months], ["2026-12", "2026-11"])
         self.assertEqual(months[0]["distance_km"], 20.0)
         self.assertEqual(months[0]["cost"], 7.5)
+
+    def test_a_month_prices_each_charge_by_its_own_cost(self):
+        started = int(datetime(2026, 12, 10, 12, tzinfo=timezone.utc).timestamp())
+        report = analytics.monthly_report(
+            daily=[{"day": "2026-12-10", "distance_km": 10, "energy_kwh": 2,
+                    "charge_kwh": 50, "trips": 1, "charges": 2}],
+            trips=[],
+            charges=[
+                dict(charge(started=started, energy=30), cost=2.0, currency="EUR"),
+                charge(started=started + 86400, energy=20),
+            ],
+            rate=0.25, currency="AUD",
+        )
+        row = report["months"][0]
+        self.assertEqual(row["cost"], 7.0)   # 2.00 saved + 20 kWh x 0.25
+        self.assertEqual(row["currency"], "AUD")
+
+    def test_a_saved_total_lands_in_its_local_month(self):
+        # 23:30 UTC on 30 Nov is already 1 Dec in UTC+2.
+        late = int(datetime(2026, 11, 30, 23, 30, tzinfo=timezone.utc).timestamp())
+        report = analytics.monthly_report(
+            daily=[
+                {"day": "2026-11-30", "distance_km": 1, "energy_kwh": 0,
+                 "charge_kwh": 0, "trips": 0, "charges": 0},
+                {"day": "2026-12-01", "distance_km": 1, "energy_kwh": 0,
+                 "charge_kwh": 10, "trips": 0, "charges": 1},
+            ],
+            trips=[],
+            charges=[dict(charge(started=late, energy=10), cost=4.0, currency="EUR")],
+            rate=None, currency="EUR",
+            tz=timezone(timedelta(hours=2)),
+        )
+        months = {row["month"]: row for row in report["months"]}
+        self.assertEqual(months["2026-12"]["cost"], 4.0)
+        self.assertIsNone(months["2026-11"]["cost"])
 
 
 class BatteryTest(unittest.TestCase):

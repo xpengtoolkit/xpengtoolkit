@@ -230,6 +230,17 @@ config entry and the entry reloads. The request is admin-only; leave the field
 blank to hide costs again. The currency starts as Home Assistant's configured
 currency.
 
+### A charge that cost something else
+
+The rate prices every charge the same; a public or free charger did not. Open
+the charge from the Charging tab or the recent list: the **Cost** card has a
+field for the total paid. Enter it (0 is a free charge) and **Save cost**; leave
+it empty and save to go back to the configured rate. The figure is stored on the
+charge row and kept across the live rebuild (matched by charge id), and the
+totals — Charging, the Overview cost KPI and the monthly report — add up each
+charge's own cost where one is saved and the rate where none is. Saving is
+admin-only, like the rate itself.
+
 ## Turning it off
 
 Turning recording off (the Backfill tab, or the same Configure checkbox) stops

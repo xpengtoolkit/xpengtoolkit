@@ -168,5 +168,21 @@ class PanelLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls["remove"], 1)
 
 
+class ChargeCostPanelTests(unittest.TestCase):
+    """Issue #58: the charge detail can save what the charge actually cost."""
+
+    def test_the_charge_detail_has_a_cost_editor(self):
+        source = PANEL_JS.read_text()
+        self.assertIn("data-charge-cost", source)
+        self.assertIn("data-save-cost", source)
+        self.assertIn("data-clear-cost", source)
+        self.assertIn("/charge_cost", source)
+
+    def test_the_cost_endpoint_is_registered_in_the_api(self):
+        api = (PANEL_PATH.parent / "cardata_api.py").read_text()
+        self.assertIn('url = "/api/xpeng/cardata/charge_cost"', api)
+        self.assertIn("CardataChargeCostView", api)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

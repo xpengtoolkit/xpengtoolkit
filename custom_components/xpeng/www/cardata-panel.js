@@ -394,6 +394,29 @@
       }
     }
 
+    async _saveChargeCost(clear = false) {
+      const detail = this._detail;
+      if (!detail || detail.kind !== "charge") return;
+      let cost = null;
+      if (!clear) {
+        const raw = this.shadowRoot.querySelector("[data-charge-cost]")?.value ?? "";
+        if (raw.trim() !== "") {
+          cost = Number(raw);
+          if (!Number.isFinite(cost) || cost < 0 || cost > 100000) {
+            window.alert("Enter the total paid (0 for free), or leave it empty to use the rate.");
+            return;
+          }
+        }
+      }
+      try {
+        await this._hass.callApi("POST", `${ENDPOINT}/charge_cost`, { id: detail.id, cost });
+        this._cache = {};
+        await this._openDetail("charge", detail.id);
+      } catch (err) {
+        window.alert(`Could not save the cost: ${err?.message || err}`);
+      }
+    }
+
     async _openDetail(kind, id) {
       const key = `${kind}:${id}`;
       this._detail = { kind, id, data: this._cache[key] || null, loading: true };
@@ -499,7 +522,7 @@
             <div class="kpi-value">${kpis.cost === null ? "–" : num(kpis.cost, 2)}<span class="kpi-unit">${esc(kpis.currency || "")}</span></div>
             <div class="kpi-note">${kpis.cost === null
               ? `<button class="link" data-set-rate>Set an energy rate</button>`
-              : "at the configured rate"}</div>
+              : "saved charge totals or the rate"}</div>
           </div>
         </section>
 
@@ -568,7 +591,7 @@
         <section class="kpis small">
           ${kpi("Charges", num(totals.charges), "", `${num(totals.ac)} AC · ${num(totals.dc)} DC`)}
           ${kpi("Energy", num(totals.energy_kwh, 0), "kWh")}
-          ${kpi("Cost", totals.cost === null ? "–" : num(totals.cost, 2), data.currency || "", data.rate ? `at ${num(data.rate, 3)}/kWh` : "set a rate to price energy")}
+          ${kpi("Cost", totals.cost === null ? "–" : num(totals.cost, 2), data.currency || "", data.rate ? `saved totals or ${num(data.rate, 3)}/kWh` : "saved totals, or set a rate")}
         </section>
         <section class="card">
           <div class="card-head"><h2>Charging sessions</h2><span class="muted">${charges.length} recorded</span></div>
@@ -1172,6 +1195,13 @@
           ${lineChart(charge.curve || [], { valueKey: "power_kw", label: "kW" })}
         </section>
         <section class="card">
+          <div class="card-head"><h2>Cost</h2><span class="muted">${charge.manual_cost ? "saved total" : "energy × the configured rate"}</span></div>
+          <p class="muted small-note">What this charge actually cost you — enter 0 for a free charge. Leave it empty and save to go back to the configured rate.</p>
+          <input class="gps-device" type="number" inputmode="decimal" step="0.01" min="0" data-charge-cost value="${charge.manual_cost ? esc(charge.cost) : ""}" placeholder="${charge.cost === null ? "Total paid" : esc(charge.cost)}" aria-label="Total paid for this charge">
+          <button class="chip" data-save-cost>Save cost</button>
+          ${charge.manual_cost ? `<button class="link" data-clear-cost>Use the rate</button>` : ""}
+        </section>
+        <section class="card">
           <div class="pairs wide">
             <div><span>Battery</span><strong>${charge.soc_start === null ? "–" : `${num(charge.soc_start)}% → ${num(charge.soc_end)}%`}</strong></div>
             <div><span>Range</span><strong>${charge.range_start_km === null ? "–" : `${num(charge.range_start_km)} → ${num(charge.range_end_km)} km`}</strong></div>
@@ -1223,6 +1253,10 @@
       if (evcPull) evcPull.addEventListener("click", () => this._pullEvconduit());
       const evcClear = this.shadowRoot.querySelector("[data-evc-clear]");
       if (evcClear) evcClear.addEventListener("click", () => this._clearEvconduit());
+      const saveCost = this.shadowRoot.querySelector("[data-save-cost]");
+      if (saveCost) saveCost.addEventListener("click", () => this._saveChargeCost(false));
+      const clearCost = this.shadowRoot.querySelector("[data-clear-cost]");
+      if (clearCost) clearCost.addEventListener("click", () => this._saveChargeCost(true));
       const enable = this.shadowRoot.querySelector("[data-enable]");
       if (enable) enable.addEventListener("click", () => this._enableRecording());
       const disable = this.shadowRoot.querySelector("[data-disable]");

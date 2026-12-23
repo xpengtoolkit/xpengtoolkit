@@ -673,6 +673,21 @@ def replace_charges(
 ) -> int:
     points = points or {}
     ids = [charge["id"] for charge in charges]
+    # Issue #58: the owner's total for a charge lives in its ``cost`` column and
+    # must survive the live re-derivation, which deletes and re-inserts the rows.
+    # Carry it across by charge id before the old rows go (a saved 0 is a real
+    # value and is kept; None means "price it with the rate").
+    saved = {
+        row["id"]: (row["cost"], row["currency"])
+        for row in conn.execute(
+            "SELECT id, cost, currency FROM charges WHERE vin = ? AND origin = 'live' "
+            "AND cost IS NOT NULL AND started_at >= ? AND started_at < ?",
+            (vin, start, end),
+        ).fetchall()
+    }
+    for charge in charges:
+        if charge.get("cost") is None and charge["id"] in saved:
+            charge["cost"], charge["currency"] = saved[charge["id"]]
     conn.execute(
         "DELETE FROM charges WHERE vin = ? AND started_at >= ? AND started_at < ? "
         "AND origin = 'live'",
@@ -1080,6 +1095,32 @@ def charge(conn: sqlite3.Connection, vin: str, charge_id: str) -> dict[str, Any]
         "SELECT * FROM charges WHERE vin = ? AND id = ?", (vin, charge_id)
     ).fetchone()
     return None if row is None else dict(row)
+
+
+def set_charge_cost(
+    conn: sqlite3.Connection,
+    vin: str,
+    charge_id: str,
+    cost: float | None,
+    currency: str | None = None,
+) -> bool:
+    """Set (or clear) what one charge actually cost; True when the row exists.
+
+    Issue #58: public and free chargers do not match the flat household rate.
+    ``None`` clears the saved total, back to energy x the configured rate. The
+    live rebuild preserves the value by charge id (``replace_charges``).
+    """
+    if cost is None:
+        cursor = conn.execute(
+            "UPDATE charges SET cost = NULL, currency = NULL WHERE vin = ? AND id = ?",
+            (vin, charge_id),
+        )
+    else:
+        cursor = conn.execute(
+            "UPDATE charges SET cost = ?, currency = ? WHERE vin = ? AND id = ?",
+            (float(cost), currency, vin, charge_id),
+        )
+    return cursor.rowcount > 0
 
 
 def charge_points(conn: sqlite3.Connection, charge_id: str) -> list[dict[str, Any]]:

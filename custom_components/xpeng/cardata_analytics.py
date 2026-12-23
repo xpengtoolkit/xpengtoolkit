@@ -64,14 +64,41 @@ def consumption(trips: Iterable[Mapping[str, Any]]) -> float | None:
     return round(energy / distance * 100, 1)
 
 
-def cost_of(charges: Iterable[Mapping[str, Any]], rate: float | None) -> float | None:
-    """Total charge cost at a flat household rate, or None without one."""
+def charge_cost(charge: Mapping[str, Any], rate: float | None) -> float | None:
+    """What one charge cost: the saved total if there is one, else energy x rate.
+
+    Issue #58: a total the owner entered (a public or free charger) is the
+    charge's cost, 0 included - so the test is ``is not None``, not truthiness.
+    Without one the flat household rate prices the energy as before.
+    """
+    saved = _f(charge.get("cost"))
+    if saved is not None:
+        return round(saved, 2)
     if not rate or rate <= 0:
         return None
-    energy = sum(_f(charge.get("energy_kwh")) or 0.0 for charge in charges)
+    energy = _f(charge.get("energy_kwh")) or 0.0
     if energy <= 0:
         return None
     return round(energy * rate, 2)
+
+
+def cost_of(charges: Iterable[Mapping[str, Any]], rate: float | None) -> float | None:
+    """Total cost of the charges: the sum of each charge's own cost.
+
+    A charge with a saved total contributes that (0 for a free charge); one
+    without uses the flat household rate. None only when nothing can be priced.
+    """
+    priced = 0.0
+    seen = False
+    for charge in charges:
+        value = charge_cost(charge, rate)
+        if value is None:
+            continue
+        seen = True
+        priced += value
+    if not seen:
+        return None
+    return round(priced, 2)
 
 
 def by_day(
@@ -253,7 +280,8 @@ def charge_card(
     charge: Mapping[str, Any], rate: float | None, currency: str
 ) -> dict[str, Any]:
     energy = _f(charge.get("energy_kwh")) or 0.0
-    price = round(energy * rate, 2) if rate and rate > 0 else None
+    manual = _f(charge.get("cost"))
+    price = charge_cost(charge, rate)
     return {
         "id": charge.get("id"),
         "started_at": charge.get("started_at"),
@@ -269,7 +297,12 @@ def charge_card(
         "is_dc": bool(charge.get("is_dc")),
         "estimated": bool(charge.get("estimated")),
         "cost": price,
-        "currency": currency if price is not None else None,
+        # A saved total is in the currency it was entered in; the rate is the
+        # configured currency.
+        "currency": (
+            (charge.get("currency") or currency) if price is not None else None
+        ),
+        "manual_cost": manual is not None,
         "energy_input_kwh": _round(_f(charge.get("energy_input_kwh")), 2),
         "pack_volt_start": _round(_f(charge.get("pack_volt_start")), 0),
         "pack_volt_end": _round(_f(charge.get("pack_volt_end")), 0),
@@ -335,6 +368,7 @@ def monthly_report(
     charges: Sequence[Mapping[str, Any]],
     rate: float | None,
     currency: str,
+    tz: timezone | None = None,
 ) -> dict[str, Any]:
     """Totals grouped by calendar month, newest first."""
     months: dict[str, dict[str, Any]] = {}
@@ -349,12 +383,28 @@ def monthly_report(
         row["charge_kwh"] += _f(day.get("charge_kwh")) or 0.0
         row["trips"] += int(day.get("trips") or 0)
         row["charges"] += int(day.get("charges") or 0)
+    # Cost per month is the sum of each charge's own cost (issue #58), so a
+    # saved total lands in the month its charge is in (local time, like the
+    # daily buckets). A month with no charge rows at all - old rows pruned, say
+    # - still prices its energy at the flat rate, as it did before.
+    by_month: dict[str, list[Mapping[str, Any]]] = {}
+    zone = tz or timezone.utc
+    for charge in charges:
+        started = _f(charge.get("started_at"))
+        if started is None:
+            continue
+        key = datetime.fromtimestamp(int(started), tz=zone).strftime("%Y-%m")
+        by_month.setdefault(key, []).append(charge)
     for row in months.values():
         row["distance_km"] = round(row["distance_km"], 1)
         row["energy_kwh"] = round(row["energy_kwh"], 1)
         row["charge_kwh"] = round(row["charge_kwh"], 1)
-        if rate and rate > 0:
-            row["cost"] = round(row["charge_kwh"] * rate, 2)
+        priced = by_month.get(str(row["month"])) or []
+        cost = cost_of(priced, rate)
+        if cost is None and not priced and rate and rate > 0:
+            cost = round(row["charge_kwh"] * rate, 2)
+        if cost is not None:
+            row["cost"] = cost
             row["currency"] = currency
     monthly_trips = [t for t in trips if _f(t.get("energy_kwh")) is not None]
     return {
