@@ -218,6 +218,39 @@ class ParkedEpisodeTest(unittest.TestCase):
         self.assertEqual(len(episodes), 1)
         self.assertEqual(episodes[0]["soc_end"], 80)
 
+    def test_a_polled_drive_ends_the_park(self):
+        """Issue #54: a REST-only stretch has no speed or gear, not even a park."""
+        rows = [
+            sample(0, 80),
+            sample(3600, 80),
+            dict(sample(4200, 80), shift=None, speed_kmh=None, odometer_km=12001.0),
+            dict(sample(4800, 80), shift=None, speed_kmh=None, odometer_km=12002.0),
+            dict(sample(5400, 79), odometer_km=12002.0),
+            sample(10800, 78),
+        ]
+        episodes = derive.segment_parked(rows, capacity_kwh=CAPACITY)
+        self.assertEqual(len(episodes), 2)
+        self.assertEqual(episodes[0]["started_at"], 0)
+        self.assertEqual(episodes[0]["ended_at"], 3600)
+        self.assertEqual(episodes[1]["started_at"], 5400)
+
+    def test_a_rest_only_charge_ends_the_park(self):
+        """Issue #54: a charge the car did not push (SoC rising, no flag)."""
+        rows = [
+            sample(0, 80),
+            sample(3600, 80),
+            sample(7200, 81),          # +1 %, no charging flag: a charge
+            sample(9000, 81),          # flat between the 1 % steps: still the charge
+            sample(10800, 82),
+            sample(14400, 82),
+            sample(18000, 81),
+        ]
+        episodes = derive.segment_parked(rows, capacity_kwh=CAPACITY)
+        self.assertEqual(len(episodes), 2)
+        self.assertEqual(episodes[0]["ended_at"], 3600)
+        self.assertEqual(episodes[0]["soc_end"], 80)
+        self.assertEqual(episodes[1]["started_at"], 14400)
+
     def test_a_gap_inside_a_park_is_kept_because_the_car_was_asleep(self):
         rows = [sample(0, 80), sample(6 * 3600, 78), sample(12 * 3600, 77)]
         episodes = derive.segment_parked(rows, capacity_kwh=CAPACITY)

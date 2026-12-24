@@ -301,14 +301,60 @@ class RestMergeStaleDriveTest(unittest.TestCase):
         self.assertEqual([trip["started_at"] for trip in trips], [0, 8000])
         self.assertEqual(trips[0]["ended_at"], 300)
 
-        # Before the fix the gap samples kept the stale D and speed, so the
-        # run never ended and the report's one 11h 45m trip came out.
+        # Even when the samples still carry the stale D/speed (what the
+        # 0.7.20/0.7.21 recorder wrote), the movement guard splits the run:
+        # 45 minutes without the odometer advancing is a stale drive block.
         gap_stale = [
             derive.normalize_sample(stale_state, vin=VIN, ts=420 + i * 120)
             for i in range(63)
         ]
         merged, _ = derive.segment_trips(first + gap_stale + second)
-        self.assertEqual(len(merged), 1)
+        self.assertEqual(len(merged), 2)
+        self.assertEqual(merged[0]["ended_at"], 300)
+
+    def test_a_stale_gear_stretch_is_cut_at_the_last_odometer_change(self):
+        rows = [
+            derive.normalize_sample(
+                mqtt_frame(odometer=100.0 + i * 0.4, speed=40.0, shift=1),
+                vin=VIN, ts=i * 30,
+            )
+            for i in range(11)                      # 0..300, 100 -> 104 km
+        ]
+        # The stale "D"/speed block that 0.7.20 wrote while the car was parked.
+        stale = mqtt_frame(odometer=104.0, speed=40.0, shift=1)
+        rows += [
+            derive.normalize_sample(stale, vin=VIN, ts=420 + i * 120)
+            for i in range(180)                     # six hours
+        ]
+        trips, _ = derive.segment_trips(rows)
+        self.assertEqual(len(trips), 1)
+        self.assertEqual(trips[0]["ended_at"], 300)
+        self.assertEqual(trips[0]["distance_km"], 4.0)
+
+    def test_a_stale_gear_block_with_no_odometer_progress_is_not_a_trip(self):
+        stale = mqtt_frame(odometer=104.0, speed=40.0, shift=1)
+        rows = [
+            derive.normalize_sample(stale, vin=VIN, ts=i * 120)
+            for i in range(60)                      # two hours, no odometer step
+        ]
+        self.assertEqual(derive.segment_trips(rows)[0], [])
+
+    def test_a_drive_after_a_stale_block_starts_when_the_odometer_moves(self):
+        stale = mqtt_frame(odometer=104.0, speed=40.0, shift=1)
+        rows = [
+            derive.normalize_sample(stale, vin=VIN, ts=i * 120)
+            for i in range(60)                      # 0..7080, stale block
+        ]
+        rows += [
+            derive.normalize_sample(
+                mqtt_frame(odometer=104.4 + i * 0.4, speed=40.0, shift=1),
+                vin=VIN, ts=7200 + i * 30,
+            )
+            for i in range(6)                       # 7200..7350
+        ]
+        trips, _ = derive.segment_trips(rows)
+        self.assertEqual(len(trips), 1)
+        self.assertEqual(trips[0]["started_at"], 7200)
 
 
 class PolledDriveTest(unittest.TestCase):

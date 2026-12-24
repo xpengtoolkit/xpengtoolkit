@@ -47,6 +47,13 @@ MOVING_SPEED_KMH = 3.0
 #: (the REST fallback carries no speed at all).
 MOVING_ODOMETER_KM = 0.2
 
+#: A "moving" sample whose odometer is reported and has not advanced for this
+#: long is not evidence of motion (issue #54): the speed and gear are a stale
+#: drive block inherited from an older frame. At the 3 km/h moving floor the
+#: odometer (whole kilometres) shows a step within 20 minutes, so 45 minutes
+#: without one is a stall, not a slow drive.
+MOVING_WITHOUT_ODOMETER_SECONDS = 45 * 60
+
 #: Two moving runs closer than this are one trip.
 TRIP_GAP_SECONDS = 600
 
@@ -589,6 +596,40 @@ def _kind_time(rows: Sequence[Mapping[str, Any]]) -> str | None:
     return max(totals, key=totals.get)
 
 
+def _charge_spans(
+    samples: Sequence[Mapping[str, Any]],
+) -> list[tuple[int, int]]:
+    """The time span of each charging run, from the charge rule's own evidence.
+
+    A charge shows itself by the car's charging flag or by a stationary
+    SoC/range rise since the previous sample (a charge seen only over REST).
+    Unlike ``segment_charges`` there is no energy threshold here - the parked
+    episodes only need to know which samples were not a park. The samples
+    between two evidence samples are inside the span, so membership is by time.
+    """
+    spans: list[tuple[int, int]] = []
+    start: int | None = None
+    last = 0
+    for index, sample in enumerate(samples):
+        ts = int(sample["ts"])
+        previous = samples[index - 1] if index > 0 else None
+        evidence = bool(sample.get("charging")) or _charge_rise(sample, previous)
+        if evidence:
+            if start is not None and ts - last > CHARGE_GAP_SECONDS:
+                spans.append((start, last))
+                start = None
+            if start is None:
+                start = ts
+            last = ts
+        elif start is not None:
+            if is_moving(sample) or ts - last > CHARGE_GAP_SECONDS:
+                spans.append((start, last))
+                start = None
+    if start is not None:
+        spans.append((start, last))
+    return spans
+
+
 def segment_parked(
     samples: Sequence[Mapping[str, Any]],
     *,
@@ -680,11 +721,33 @@ def segment_parked(
             "wake_times": [int(wake["ts"]) for wake in inside],
         })
 
+    # Issue #54: a polled stretch has no speed or gear (issue #48 leaves them
+    # empty for a REST merge), so ``is_parked_sample`` called it parked while
+    # the odometer was moving - a drive's tail stayed inside the park episode
+    # (68 h across the 20 Dec night, 6.4 kWh of "parked" drain). An odometer
+    # advance is movement, and a REST-only charge (no charging flag, SoC or
+    # range rising) is a charge, not a park.
+    spans = _charge_spans(samples)
+    span_index = 0
+    previous: Mapping[str, Any] | None = None
     for sample in samples:
-        if is_parked_sample(sample):
+        ts = int(sample.get("ts") or 0)
+        while span_index < len(spans) and ts > spans[span_index][1]:
+            span_index += 1
+        charging = (
+            span_index < len(spans)
+            and spans[span_index][0] <= ts <= spans[span_index][1]
+        )
+        parked = (
+            is_parked_sample(sample)
+            and not charging
+            and not odometer_advanced(previous, sample)
+        )
+        if parked:
             run.append(sample)
         else:
             flush()
+        previous = sample
     flush()
     return episodes
 
@@ -735,12 +798,19 @@ def segment_trips(
     trips: list[dict[str, Any]] = []
     tracks: dict[str, list[dict[str, Any]]] = {}
     run: list[Mapping[str, Any]] = []
+    # Odometer progress inside the open run (issue #54): the odometer of the
+    # last sample that moved it, and when; reset with the run.
+    run_odo: float | None = None
+    run_odo_ts: int | None = None
 
     def flush() -> None:
+        nonlocal run_odo, run_odo_ts
         if not run:
             return
         rows = list(run)
         run.clear()
+        run_odo = None
+        run_odo_ts = None
         if len(rows) < 2:
             return
         started, ended = int(rows[0]["ts"]), int(rows[-1]["ts"])
@@ -813,9 +883,20 @@ def segment_trips(
         ]
 
     previous: Mapping[str, Any] | None = None
+    # Set when a "moving" sample turned out to be a stale drive block: motion
+    # by gear or speed is trusted again only once the odometer advances.
+    suspicious = False
     for sample in samples:
+        ts = int(sample["ts"])
+        odo = _number(sample.get("odometer_km"))
         moving = is_moving(sample)
-        if not moving and odometer_advanced(previous, sample):
+        advanced = odometer_advanced(previous, sample)
+        if suspicious:
+            if advanced:
+                suspicious = False
+            else:
+                moving = False
+        if not moving and advanced:
             # Issue #48: a polled drive. Speed and gear say parked, but the
             # odometer moved between the two samples - the car was driving and
             # the push stream never said so. Treat it as a moving sample, and
@@ -824,10 +905,40 @@ def segment_trips(
             moving = True
             if not run:
                 run.append(previous)
+        if (
+            moving
+            and run
+            and odo is not None
+            and run_odo is not None
+            and odo == run_odo
+            and not advanced
+            and run_odo_ts is not None
+            and ts - run_odo_ts > MOVING_WITHOUT_ODOMETER_SECONDS
+        ):
+            # Issue #54: speed and gear claim movement, but the odometer - whole
+            # kilometres, and it would advance within 20 minutes even at the
+            # 3 km/h floor - has not moved for 45 minutes. That is a stale drive
+            # block (an old frame a merge kept), not a drive: cut the run at the
+            # last odometer change and do not let it start the next one. This is
+            # what split the 20 Dec drives that came out as one 11 h 45 m trip.
+            while run and int(run[-1]["ts"]) > run_odo_ts:
+                run.pop()
+            flush()
+            suspicious = True
+            previous = sample
+            continue
         if moving:
-            if run and int(sample["ts"]) - int(run[-1]["ts"]) > TRIP_GAP_SECONDS:
+            if run and ts - int(run[-1]["ts"]) > TRIP_GAP_SECONDS:
                 flush()
-            run.append(sample)
+            if not run:
+                run.append(sample)
+                run_odo = odo
+                run_odo_ts = ts if odo is not None else None
+            else:
+                run.append(sample)
+                if odo is not None and (run_odo is None or odo != run_odo):
+                    run_odo = odo
+                    run_odo_ts = ts
         elif run:
             # A parked sample is never part of the trip: appending it let the
             # run absorb whatever came next (a charge reports a sample a
