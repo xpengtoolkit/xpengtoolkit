@@ -33,7 +33,12 @@ init: false
 # without it every import answers 401 Unauthorized after a renewal that succeeded.
 homeassistant_api: true
 map:
-  - config:rw
+  # homeassistant_config replaces the deprecated `config` map type. Mounting it
+  # at /config keeps pair_dir (/config/xpeng-secrets-2) and every other path
+  # this app already uses unchanged.
+  - type: homeassistant_config
+    read_only: false
+    path: /config
 ports:
   "8090/tcp": 8091
 ports_description:
