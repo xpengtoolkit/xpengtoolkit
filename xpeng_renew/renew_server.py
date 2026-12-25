@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -1041,4 +1042,19 @@ if __name__ == "__main__":
          % (port, "set" if EMAIL else "<unset>", SOLVER_URL or "<unset>",
             "bearer" if RENEW_TOKEN else "open"))
     threading.Thread(target=_scheduler, name="scheduler", daemon=True).start()
-    ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
+    server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
+
+    def _stop(signum, _frame):
+        # run.sh execs this script and the app sets init: false, so it runs as PID 1.
+        # The kernel gives PID 1 no default action for SIGTERM, so without a handler
+        # the signal is ignored: the Supervisor waits out its stop timeout and
+        # SIGKILLs the app (exit code 137) on every stop, update and restart.
+        # shutdown() blocks until serve_forever() returns, so it runs on its own
+        # thread; request threads are daemons and end with the process.
+        _log("stopping on %s" % signal.Signals(signum).name)
+        threading.Thread(target=server.shutdown, name="shutdown", daemon=True).start()
+
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+    server.serve_forever()
+    server.server_close()

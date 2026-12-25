@@ -106,7 +106,15 @@ class SlotsTest(unittest.TestCase):
     def test_both_slots_ask_for_the_same_supervisor_grants(self):
         for text in (self.first, self.second):
             self.assertIn("homeassistant_api: true", text)
-            self.assertIn("- config:rw", text)
+            # Home Assistant's config, writable, at /config (where pair_dir lives);
+            # the dict form replaces the deprecated `config:rw` map type.
+            self.assertIn(
+                "  - type: homeassistant_config\n"
+                "    read_only: false\n"
+                "    path: /config\n",
+                text,
+            )
+            self.assertNotIn("- config:rw", text)
             self.assertIn("- amd64", text)
             self.assertIn("- aarch64", text)
 
