@@ -75,6 +75,7 @@ def frame(
     gun: int | None = None,
     connector: int | None = None,
     charge_power: float | None = None,
+    interval_speed: float | None = None,
 ) -> dict[str, Any]:
     """A vehicle state with only the fields the activity reads."""
     instant: dict[str, Any] = {"hvac": {"hvac_on": hvac}}
@@ -96,8 +97,14 @@ def frame(
     if charge:
         instant["charge"] = charge
     content: dict[str, Any] = {"instant": instant}
+    interval: dict[str, Any] = {}
     if charge_power is not None:
-        content["interval"] = {"charge": {"power": charge_power}}
+        interval["charge"] = {"power": charge_power}
+    if interval_speed is not None:
+        # The car sends it as a string.
+        interval["drive"] = {"speed": f"{interval_speed:f}"}
+    if interval:
+        content["interval"] = interval
     return {"msg_content": content}
 
 
@@ -287,6 +294,33 @@ def a_partial_without_a_drive_block_over_a_held_gear(r: Replay) -> None:
     r.partial(0, frame(**ON, shift=D, speed=40))
     r.partial(1000, frame(**ON, shift=D, speed=40), drive_reported=False)
     r.full(1300, frame(**ON))
+
+
+@sequence
+def setting_off_in_code_3(r: Replay) -> None:
+    """Switched on in P; the car shifts to code 3 and rolls at 1-3 km/h for
+    15 s before it reports D (45 s). That speed comes only in partials with an
+    empty instant and a new interval (30 s, 36 s): no drive block of their own.
+
+    After P (600 s), a partial that does not change the interval (650 s) still
+    carries the last speed in the merged state: not motion. Standing still,
+    the interval speed goes to 0 (690 s); then the car rolls a few metres in
+    code 3 and is put back in P without ever reporting D (700-720 s).
+    """
+    r.full(0, frame(**ON, interval_speed=0))
+    r.partial(30, frame(**ON, interval_speed=1.69),
+              drive_reported=False, interval_reported=True)
+    r.partial(36, frame(**ON, interval_speed=2.87),
+              drive_reported=False, interval_reported=True)
+    r.partial(45, frame(**ON, shift=D, speed=5, interval_speed=2.87))
+    r.partial(600, frame(**ON, interval_speed=1.2))
+    r.partial(650, frame(**ON, interval_speed=1.2), drive_reported=False)
+    r.partial(690, frame(**ON, interval_speed=0),
+              drive_reported=False, interval_reported=True)
+    r.partial(700, frame(**ON, shift=3, interval_speed=0))
+    r.partial(705, frame(**ON, shift=3, interval_speed=2.7),
+              drive_reported=False, interval_reported=True)
+    r.partial(720, frame(**ON, interval_speed=0))
 
 
 @sequence

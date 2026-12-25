@@ -193,6 +193,19 @@ class Scenarios(unittest.TestCase):
         self.assertEqual(r.state_at(1000), A.ON_IN_P)
         self.assertEqual(r.states, [A.DRIVING, A.ON_IN_P])
 
+    def test_setting_off_in_code_3(self):
+        r = play("setting_off_in_code_3")
+        # The speed in the interval partial is the drive's start, not the D.
+        self.assertEqual(r.state_at(0), A.ON_IN_P)
+        self.assertEqual(r.state_at(30), A.DRIVING)
+        self.assertEqual(r.state_at(600), A.ON_IN_P)
+        # A merged speed the frame did not report is not motion.
+        self.assertEqual(r.state_at(650), A.ON_IN_P)
+        # Code 3 alone is not a drive; its speed is, without a D.
+        self.assertEqual(r.state_at(700), A.ON_IN_P)
+        self.assertEqual(r.state_at(705), A.DRIVING)
+        self.assertEqual(r.state, A.ON_IN_P)
+
     def test_switching_off_ends_motion_evidence(self):
         r = play("switching_off_ends_motion_evidence")
         self.assertEqual(r.state_at(60), A.DRIVING)

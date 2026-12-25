@@ -203,7 +203,12 @@ def replay_views(name: str) -> list[tuple[float, str, dict[str, Any], dict[str, 
                 has_drive = kw.get("drive_reported", True)
                 previous = coord._last_full_data
                 accepted = coord.set_vehicle_data(
-                    {**data, "frame_kind": kind, "has_drive_data": has_drive}
+                    {
+                        **data,
+                        "frame_kind": kind,
+                        "has_drive_data": has_drive,
+                        "has_interval_drive": kw.get("interval_reported", False),
+                    }
                 )
                 if accepted:
                     legacy.frame(now, coord._last_full_data, previous, has_drive)

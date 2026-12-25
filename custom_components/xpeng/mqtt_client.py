@@ -215,6 +215,12 @@ def parse_listener_topics(
     return topics
 
 
+def _interval_drive(content: Any) -> Any:
+    """The ``interval.drive`` block of a state's content, or None."""
+    interval = content.get("interval") if isinstance(content, dict) else None
+    return interval.get("drive") if isinstance(interval, dict) else None
+
+
 class XPengMQTTClient:
     """Single persistent MQTT connection to the XPENG broker.
 
@@ -1524,6 +1530,8 @@ class XPengMQTTClient:
                     # Whether THIS frame carried its own gear/drive
                     # block, so a merged-in old "P" cannot clear motion evidence.
                     "has_drive_data": bool(instant.get("drive")),
+                    # A full state reports its interval drive block as fresh.
+                    "has_interval_drive": bool(_interval_drive(content)),
                 }
                 if self._state_callback is None or self._state_callback(vehicle_data) is not False:
                     # Store as last full content for merging with partial responses
@@ -1663,6 +1671,12 @@ class XPengMQTTClient:
                     ),
                     # See the full-state branch.
                     "has_drive_data": bool(instant.get("drive")),
+                    # Whether THIS frame changed the interval drive block. The
+                    # car's speed as it sets off in code 3 comes only this way:
+                    # in partials with an empty instant and a new interval.
+                    "has_interval_drive": (
+                        _interval_drive(merged) != _interval_drive(baseline)
+                    ),
                 }
                 # A partial can carry the stale snapshot's charge too, so the
                 # same acceptance test applies: a refused state must not stamp

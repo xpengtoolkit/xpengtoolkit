@@ -52,6 +52,25 @@ class DriveDataFlag(unittest.TestCase):
         self.assertTrue(calls[-1]["has_drive_data"])
 
 
+class IntervalDriveFlag(unittest.TestCase):
+    """The car's speed as it sets off comes only in the interval (issue #51)."""
+
+    def test_the_flag_follows_a_change_the_frame_made(self):
+        client, calls = _client()
+        client._on_message(None, None, _Msg(_state(
+            instant={"drive": {"shift_state": 4}},
+            interval={"drive": {"speed": "0.000000"}},
+        )))
+        client._on_message(None, None, _Msg(_state(
+            instant={}, interval={"drive": {"speed": "1.690000"}}
+        )))
+        self.assertFalse(calls[-1]["has_drive_data"])
+        self.assertTrue(calls[-1]["has_interval_drive"])
+        # Merged onto the held interval, but not reported by this frame.
+        client._on_message(None, None, _Msg(_state(instant={"door": {"driver_door_lock_st": 0}})))
+        self.assertFalse(calls[-1]["has_interval_drive"])
+
+
 class CarPowerState(unittest.TestCase):
     def test_ignition_or_power_mode_means_on(self):
         for power, expected in (

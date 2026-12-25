@@ -119,6 +119,12 @@ class Facts:
     ``drive_reported`` is whether the frame carried its own drive block: only
     then may ``parked`` clear the motion evidence (a merged-in old P must not
     wipe it, see ``coordinator.note_drive_evidence``).
+
+    ``interval_moving`` is a speed above zero in an interval drive block that
+    this frame itself changed. The car sets off in code 3 and rolls for 5 to 15
+    s before it reports D, and that speed comes only in partials with an empty
+    instant and a new interval: no drive block, so ``moving`` alone would wait
+    for the D, and a car that rolls a few metres in code 3 never reports one.
     """
 
     power_on: bool | None = None
@@ -127,6 +133,7 @@ class Facts:
     moving: bool = False
     parked: bool | None = None
     drive_reported: bool = True
+    interval_moving: bool = False
     charging: bool = False
     hvac_on: bool = False
     locked: bool | None = None
@@ -149,6 +156,7 @@ def facts_from_state(
     drive_view: Callable[[Any], dict[str, Any]],
     is_charging: Callable[[Any], bool],
     drive_reported: bool = True,
+    interval_reported: bool = False,
     odometer_advanced: bool = False,
 ) -> Facts:
     """Read an accepted vehicle state into :class:`Facts`.
@@ -156,7 +164,8 @@ def facts_from_state(
     ``drive_view`` and ``is_charging`` are ``drive_evidence.view`` and
     ``energy_guard.state_is_charging``: passed in rather than imported so this
     module stays loadable on its own, and so the tracker reads parking and
-    charging exactly as the coordinator does.
+    charging exactly as the coordinator does. ``interval_reported`` is whether
+    this frame changed the interval drive block (see :class:`Facts`).
     """
     power = _section(data, "power")
     power_on: bool | None = None
@@ -175,6 +184,11 @@ def facts_from_state(
         parked = None
     door = _section(data, "door")
     lock = door.get("driver_door_lock_st")
+    interval_speed: float | None
+    try:
+        interval_speed = float(view.get("interval_speed"))
+    except (TypeError, ValueError):
+        interval_speed = None
     soc = _section(data, "charge").get("battery_soc")
     try:
         soc = float(soc) if soc is not None and float(soc) >= 0 else None
@@ -186,6 +200,9 @@ def facts_from_state(
         moving=bool(view.get("moving")),
         parked=parked,
         drive_reported=drive_reported,
+        interval_moving=bool(
+            interval_reported and interval_speed is not None and interval_speed > 0
+        ),
         charging=bool(is_charging(data)),
         hvac_on=_section(data, "hvac").get("hvac_on") == 1,
         locked=None if lock is None else lock != 0,
@@ -268,7 +285,7 @@ class ActivityTracker:
             self.widget_charge_at = 0.0
             if facts.soc is not None:
                 self.car_soc = facts.soc
-        if facts.drive_reported and facts.moving:
+        if (facts.drive_reported and facts.moving) or facts.interval_moving:
             self.motion_at = now
             self.motion_reason = "the car reports a gear or speed"
             self.motion_code = "gear_or_speed"

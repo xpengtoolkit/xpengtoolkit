@@ -534,6 +534,9 @@ class XPengDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Absent means the frame is treated as carrying a drive block; MQTT
         # partials without their own drive block send False.
         has_drive_data = data.pop("has_drive_data", True)
+        # Whether this frame changed the interval drive block (speed, position).
+        # Only the activity state reads it; absent means no.
+        has_interval_drive = data.pop("has_interval_drive", False)
         # For the local recorder: a sample of this frame may carry speed/gear
         # only when the frame itself (or a state it replaced) reported them
         # (#54). A partial without a drive block has nothing to say about them.
@@ -619,7 +622,10 @@ class XPengDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 frame_now,
                 frame_kind,
                 self._activity_facts(
-                    data, drive_reported=has_drive_data, odometer_advanced=advanced
+                    data,
+                    drive_reported=has_drive_data,
+                    interval_reported=has_interval_drive,
+                    odometer_advanced=advanced,
                 ),
             )
         except Exception:  # noqa: BLE001 - a diagnostic must not break ingest
@@ -664,13 +670,17 @@ class XPengDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     # ------------------------------------------------------------------
     @staticmethod
     def _activity_facts(
-        data: Any, drive_reported: bool = True, odometer_advanced: bool = False
+        data: Any,
+        drive_reported: bool = True,
+        interval_reported: bool = False,
+        odometer_advanced: bool = False,
     ):
         return facts_from_state(
             data,
             drive_view=drive_view,
             is_charging=state_is_charging,
             drive_reported=drive_reported,
+            interval_reported=interval_reported,
             odometer_advanced=odometer_advanced,
         )
 
