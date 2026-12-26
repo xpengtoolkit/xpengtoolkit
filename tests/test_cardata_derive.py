@@ -250,6 +250,100 @@ class TripTest(unittest.TestCase):
         self.assertAlmostEqual(trips[0]["distance_km"], 50.0, places=3)
 
 
+class LongGapTripStartTest(unittest.TestCase):
+    """Issue #54 (25 Dec): after a long data gap a trip starts where its odometer was last seen.
+
+    Reported: a 145 km trip was timed from 13:01, the first sample after a
+    49-minute gap, while its odometer came from 12:11:45 - 145 km in 38 minutes
+    read as 225 km/h. The first sample after the gap carries the old reading.
+    """
+
+    def test_the_start_is_the_sample_before_the_gap(self):
+        rows = [
+            parked(0, odo=15911.0, soc=72),
+            # 49 minutes with no sample; the first after the gap still says 15 911
+            dict(parked(2960, odo=15911.0, soc=72), shift=None, speed_kmh=None),
+            # two minutes later the odometer catches up: 76 km had been driven
+            dict(parked(3080, odo=15987.0, soc=55), shift=None, speed_kmh=None),
+            dict(parked(3600, odo=16010.0, soc=44), shift=None, speed_kmh=None),
+        ]
+        trips, _ = derive.segment_trips(rows)
+        self.assertEqual(len(trips), 1)
+        trip = trips[0]
+        self.assertEqual(trip["started_at"], 0)
+        self.assertEqual(trip["odometer_start"], 15911.0)
+        # The gap is the movement time (76 km in 49 min), so the average is a
+        # car's speed - not 145 km in 38 minutes.
+        self.assertLess(trip["avg_speed_kmh"], 150)
+
+    def test_an_overnight_park_is_not_pulled_back(self):
+        rows = [
+            parked(0, odo=15000.0, soc=80),
+            dict(parked(43200, odo=15000.0, soc=80), shift=None, speed_kmh=None),
+            dict(parked(43260, odo=15001.0, soc=80), shift=None, speed_kmh=None),
+            dict(parked(43500, odo=15002.0, soc=80), shift=None, speed_kmh=None),
+        ]
+        trips, _ = derive.segment_trips(rows)
+        self.assertEqual(len(trips), 1)
+        # 1 km over 12 hours is not a drive hidden in the gap: the start stays
+        # at the first sample after it.
+        self.assertEqual(trips[0]["started_at"], 43200)
+
+    def test_an_odometer_that_changed_across_the_gap_is_not_stale(self):
+        rows = [
+            parked(0, odo=15911.0, soc=72),
+            dict(parked(2960, odo=15960.0, soc=60), shift=None, speed_kmh=None),
+            dict(parked(3080, odo=15987.0, soc=55), shift=None, speed_kmh=None),
+            dict(parked(3600, odo=16010.0, soc=44), shift=None, speed_kmh=None),
+        ]
+        trips, _ = derive.segment_trips(rows)
+        self.assertEqual(len(trips), 1)
+        self.assertEqual(trips[0]["started_at"], 2960)
+
+
+class ChargeTypeInferenceTest(unittest.TestCase):
+    """Issue #54 (25 Dec): with no power reported, the average decides DC or AC."""
+
+    @staticmethod
+    def _charge_rows(*, socrates, step_s):
+        return [
+            dict(parked(i * step_s, odo=15000.0, soc=soc), shift=None,
+                 speed_kmh=None, power_kw=None)
+            for i, soc in enumerate(socrates)
+        ]
+
+    def test_a_fast_rest_only_charge_is_dc(self):
+        # 32 -> 100 % in 14 minutes on an 80 kWh pack: 54.4 kWh, ~233 kW average.
+        rows = self._charge_rows(
+            socrates=[32, 42, 52, 62, 72, 82, 92, 100], step_s=120,
+        )
+        charges, _ = derive.segment_charges(rows, capacity_kwh=80.0)
+        self.assertEqual(len(charges), 1)
+        charge = charges[0]
+        self.assertIsNone(charge["peak_power_kw"])
+        self.assertEqual(charge["is_dc"], 1)
+
+    def test_a_slow_rest_only_charge_is_ac(self):
+        rows = self._charge_rows(
+            socrates=[40, 41, 42, 43, 44, 45, 46], step_s=600,
+        )
+        charges, _ = derive.segment_charges(rows, capacity_kwh=80.0)
+        self.assertEqual(len(charges), 1)
+        charge = charges[0]
+        self.assertIsNone(charge["peak_power_kw"])
+        self.assertEqual(charge["is_dc"], 0)
+
+    def test_a_reported_peak_still_decides_when_there_is_one(self):
+        rows = self._charge_rows(socrates=[40, 50, 60], step_s=600)
+        for row in rows:
+            row["power_kw"] = 11.0
+            row["charging"] = 1
+        charges, _ = derive.segment_charges(rows, capacity_kwh=80.0)
+        self.assertEqual(len(charges), 1)
+        self.assertEqual(charges[0]["peak_power_kw"], 11.0)
+        self.assertEqual(charges[0]["is_dc"], 0)
+
+
 class RestMergeStaleDriveTest(unittest.TestCase):
     """Issue #54: a REST merge must not pass on the drive block it inherited.
 
