@@ -25,6 +25,7 @@ Two things are deliberately separate here:
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
 #: Charging or driving: force-upload every `scan_interval`, because the car is
 #: already awake and the autonomous push stream cannot be relied on.
@@ -83,6 +84,30 @@ def query_interval_seconds(
     if is_active(parked, is_charging, motion_evidence) or charging_hint:
         return scan_interval
     return parked_scan_interval
+
+
+def query_interval_for(
+    coordinator: Any,
+    scan_interval: float,
+    parked_scan_interval: float,
+) -> float:
+    """The cadence for this moment, from the three inputs the timer uses.
+
+    The timer, the Polling status sensor and the Next poll sensor all describe
+    the same interval, and used to pass different subsets of the inputs - the
+    motion evidence only one sensor had, the charging hint not the Next poll
+    sensor - so a sensor could report a cadence the timer was not using (issue
+    #62). One place to read them, next to the pure rule.
+    """
+    recent = getattr(coordinator, "motion_evidence_recent", None)
+    return query_interval_seconds(
+        coordinator.vehicle_parked,
+        coordinator.is_charging,
+        scan_interval,
+        parked_scan_interval,
+        bool(getattr(coordinator, "external_charging_hint", False)),
+        bool(recent()) if callable(recent) else False,
+    )
 
 
 #: Force-uploads in a row the car may leave unanswered before the periodic query

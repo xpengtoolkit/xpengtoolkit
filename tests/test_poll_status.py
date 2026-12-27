@@ -307,6 +307,60 @@ class TestTheChargingHint(unittest.TestCase):
         )
 
 
+class TestTheQueryIntervalHelper(unittest.TestCase):
+    """Issue #62: the timer and both sensors read one interval from the same inputs."""
+
+    def test_motion_evidence_raises_the_cadence(self):
+        coord = _FakeCoord(parked=True, charging=False, motion=True)
+        self.assertEqual(poll.query_interval_for(coord, 60, 3600), 60)
+
+    def test_the_charging_hint_raises_the_cadence(self):
+        coord = _FakeCoord(parked=True, hint=True)
+        self.assertEqual(poll.query_interval_for(coord, 60, 3600), 60)
+
+    def test_a_quiet_parked_car_keeps_the_parked_interval(self):
+        coord = _FakeCoord(parked=True)
+        self.assertEqual(poll.query_interval_for(coord, 60, 3600), 3600)
+
+    def test_a_stub_without_hint_or_motion_is_parked(self):
+        class Stub:
+            vehicle_parked = True
+            is_charging = False
+
+        self.assertEqual(poll.query_interval_for(Stub(), 60, 3600), 3600)
+
+
+class TestTheIntervalComesFromOnePlace(unittest.TestCase):
+    """Issue #62: the timer and the two sensors must ask the same helper.
+
+    They used to pass different subsets of the inputs - the Polling status
+    sensor the motion evidence, the Next poll sensor neither the motion evidence
+    nor the charging hint - and the sensors could describe a cadence the timer
+    was not on.
+    """
+
+    def test_the_timer_and_both_sensors_use_the_shared_interval(self):
+        pkg = _MODULE_PATH.parent
+        init_src = (pkg / "__init__.py").read_text(encoding="utf-8")
+        sensor_src = (pkg / "sensor.py").read_text(encoding="utf-8")
+        self.assertIn("poll_status.query_interval_for(", init_src)
+        # Polling status attributes, Next poll value, Next poll attributes.
+        self.assertEqual(sensor_src.count("poll_status.query_interval_for("), 3)
+        self.assertNotIn("poll_status.query_interval_seconds(", init_src)
+        self.assertNotIn("poll_status.query_interval_seconds(", sensor_src)
+
+
+class _FakeCoord:
+    def __init__(self, *, parked=True, charging=False, hint=False, motion=False):
+        self.vehicle_parked = parked
+        self.is_charging = charging
+        self.external_charging_hint = hint
+        self._motion = motion
+
+    def motion_evidence_recent(self):
+        return self._motion
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 

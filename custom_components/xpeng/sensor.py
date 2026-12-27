@@ -615,15 +615,13 @@ class XPengPollingStatusSensor(XPengPolledSensor):
         active = poll_status.is_active(
             self.coordinator.vehicle_parked, self.coordinator.is_charging, motion
         )
-        interval = poll_status.query_interval_seconds(
-            self.coordinator.vehicle_parked,
-            self.coordinator.is_charging,
+        # The same three inputs the timer uses - hint and motion evidence
+        # included (issue #62): the sensor has to report the cadence the timer
+        # is actually on, not a different one computed here.
+        interval = poll_status.query_interval_for(
+            self.coordinator,
             float(status.get("scan_interval_seconds") or 0.0),
             float(status.get("parked_scan_interval_seconds") or 0.0),
-            # Reported, not acted on: the sensor has to describe the cadence the
-            # timer is actually using, hint included.
-            self.coordinator.external_charging_hint,
-            motion,
         )
         attrs: dict[str, Any] = {
             "cadence": "active" if active else "parked",
@@ -699,9 +697,8 @@ class XPengNextPollSensor(XPengPolledSensor):
         last_query = status.get("last_query_at") or status.get("timer_started_at")
         if not last_query:
             return None
-        interval = poll_status.query_interval_seconds(
-            self.coordinator.vehicle_parked,
-            self.coordinator.is_charging,
+        interval = poll_status.query_interval_for(
+            self.coordinator,
             float(status.get("scan_interval_seconds") or 0.0),
             float(status.get("parked_scan_interval_seconds") or 0.0),
         )
@@ -733,9 +730,8 @@ class XPengNextPollSensor(XPengPolledSensor):
         # counts from, and when the cadence flips between active and parked
         # those change under it.
         attrs["query_interval_seconds"] = int(
-            poll_status.query_interval_seconds(
-                self.coordinator.vehicle_parked,
-                self.coordinator.is_charging,
+            poll_status.query_interval_for(
+                self.coordinator,
                 float(status.get("scan_interval_seconds") or 0.0),
                 float(status.get("parked_scan_interval_seconds") or 0.0),
             )

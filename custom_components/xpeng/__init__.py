@@ -1368,12 +1368,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # 2026-10-17: the reloads' passive queries returned full states the moment
         # the session started, after hours of stubs).
         hint = coordinator.external_charging_hint
-        min_gap = poll_status.query_interval_seconds(
-            coordinator.vehicle_parked,
-            coordinator.is_charging,
-            scan_interval,
-            parked_scan_interval,
-            hint,
+        min_gap = poll_status.query_interval_for(
+            coordinator, scan_interval, parked_scan_interval
         )
         if now - query_timer_state["last_sent"] < min_gap:
             return
