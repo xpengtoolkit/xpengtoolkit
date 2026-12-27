@@ -73,6 +73,21 @@ The checker prints `WARN … identical to English` for values that are still
 English. Single words and product nouns are expected there; a whole paragraph
 is not. Review the warnings, then run the full suite.
 
+## The XPENG Data panel
+
+The sidebar panel is not covered by the files above. Its texts live in the `I18N`
+table at the top of `www/cardata-panel.js`, keyed by the English text, and follow
+the Home Assistant language. French is the first one.
+
+* To add a language, copy the `fr` block, change its code and translate the values.
+  Keep one entry per line. A missing entry shows the English text.
+* A value can be a set of plural forms chosen from `{n}`, for example
+  `{"one": "{n} trajet", "other": "{n} trajets"}`.
+* A new text in the panel goes through `t("…")`. Never pass data coming from the
+  car or a file name through it unescaped: the result is inserted as HTML.
+* `python3 tests/test_cardata_panel.py` fails on missing, unused or repeated
+  entries and on changed placeholders.
+
 ## Known limits (deliberately out of scope so far)
 
 * Sensor *state* text that is free-form is not translatable
