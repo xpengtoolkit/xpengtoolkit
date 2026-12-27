@@ -67,6 +67,12 @@ CHARGE_GAP_SECONDS = 900
 #: Below this a charge is a top-up blip, matching the integration's own floor.
 MIN_CHARGE_KWH = 0.3
 
+#: A charge seen only through rising SoC (no charging flag, no power) must last
+#: at least this long - a 1 % step a few seconds apart is a rounding wobble, not
+#: a charging session (issue #54: three 0.8 kWh, 0-minute "charges" while
+#: driving). Real REST-only sessions are tens of minutes.
+MIN_RISE_CHARGE_SECONDS = 300
+
 #: Peak charger power above this means DC fast charging. Fleet AC tops out at
 #: 11 kW, so the margin is wide on purpose.
 DC_PEAK_KW = 20.0
@@ -374,51 +380,45 @@ def odometer_advanced(
     return after - before >= MOVING_ODOMETER_KM
 
 
-#: A data gap longer than this (no sample at all; the parked cadence is 15
-#: minutes) can hide a drive. See ``_odometer_anchor``.
-LONG_GAP_SECONDS = 30 * 60
-
-#: The highest average speed (km/h) a drive can hide in a gap and still be a
-#: car's speed - an odometer that "jumped" faster is a data error, not a drive.
+#: The highest average speed (km/h) at which an odometer jump between samples
+#: can still be a car's speed - anything faster is an odometer catch-up, not a
+#: drive. See ``_odometer_anchor``.
 MAX_IMPLIED_SPEED_KMH = 250.0
 
 
 def _odometer_anchor(
-    earlier: Mapping[str, Any] | None,
-    previous: Mapping[str, Any] | None,
+    anchor: Mapping[str, Any] | None,
     current: Mapping[str, Any],
 ) -> Mapping[str, Any] | None:
-    """The sample where the starting odometer was last really seen, after a gap.
+    """The sample where the starting odometer was last really read.
 
-    issue #54 (25 Dec): a 145 km trip was timed from 13:01 - the first sample
-    after a 49-minute data gap - while its odometer came from 12:11:45: the car
-    had 15 911 km there, drove away, and the 13:01 sample still carried the
-    stale reading. The distance was counted from 15 911 but the start was the
-    stale copy, so 145 km in 38 minutes read as 225 km/h. When ``previous`` is
-    separated from ``earlier`` by a long gap with the same odometer, and the
-    odometer jump to ``current`` implies a car-like average over that gap, the
-    run is anchored at ``earlier``. An overnight park that ends with a 1 km
-    step does not qualify - 1 km over the night is not a drive.
+    issue #54 (25-27 Dec): a 145 km trip was timed from 12:59 - a sample after
+    the data gap - while its odometer (15 911) had been read at 12:11:45: the
+    car drove away during the gap and the 76 km caught up at 13:02:40. Every
+    sample after 12:11:45 kept carrying that reading, so the first sample after
+    the gap was not where the odometer was actually seen. ``anchor`` is the
+    sample where the odometer value last *changed*: when the jump from there to
+    ``current`` implies a car-like average (3-250 km/h), the trip starts there -
+    the point the distance is counted from. An overnight park ending with a
+    1 km step implies 0.08 km/h and does not qualify; neither does a jump
+    faster than any car after a short stale patch.
     """
-    if earlier is None or previous is None:
+    if anchor is None:
         return None
-    gap = int(previous["ts"]) - int(earlier["ts"])
-    if gap <= LONG_GAP_SECONDS:
+    gap = int(current["ts"]) - int(anchor["ts"])
+    if gap <= 0:
         return None
-    odo_earlier = _number(earlier.get("odometer_km"))
-    odo_previous = _number(previous.get("odometer_km"))
+    odo_anchor = _number(anchor.get("odometer_km"))
     odo_current = _number(current.get("odometer_km"))
-    if odo_earlier is None or odo_previous is None or odo_current is None:
+    if odo_anchor is None or odo_current is None:
         return None
-    if odo_previous != odo_earlier:
-        return None
-    jump = odo_current - odo_previous
+    jump = odo_current - odo_anchor
     if jump <= 0:
         return None
     implied = jump / (gap / 3600.0)
     if implied < MOVING_SPEED_KMH or implied > MAX_IMPLIED_SPEED_KMH:
         return None
-    return earlier
+    return anchor
 
 
 def activity(sample: Mapping[str, Any]) -> str:
@@ -930,13 +930,17 @@ def segment_trips(
         ]
 
     previous: Mapping[str, Any] | None = None
-    earlier: Mapping[str, Any] | None = None
+    # The sample where the odometer value last changed: the point its current
+    # reading was really seen (issue #54).
+    odo_seen: float | None = None
+    odo_anchor: Mapping[str, Any] | None = None
     # Set when a "moving" sample turned out to be a stale drive block: motion
     # by gear or speed is trusted again only once the odometer advances.
     suspicious = False
     for sample in samples:
         ts = int(sample["ts"])
         odo = _number(sample.get("odometer_km"))
+        odo_changed = odo is not None and (odo_seen is None or odo != odo_seen)
         moving = is_moving(sample)
         advanced = odometer_advanced(previous, sample)
         anchored = False
@@ -950,12 +954,12 @@ def segment_trips(
             # odometer moved between the two samples - the car was driving and
             # the push stream never said so. Treat it as a moving sample, and
             # take the sample before it as the trip's start so the distance is
-            # counted from where the odometer was. After a long data gap that
-            # sample may be carrying a stale odometer (issue #54): start where
-            # the odometer was last really seen instead - see _odometer_anchor.
+            # counted from where the odometer was. After a data gap that sample
+            # may be carrying a stale odometer (issue #54): start where the
+            # odometer was last really seen instead - see _odometer_anchor.
             moving = True
             if not run:
-                anchor = _odometer_anchor(earlier, previous, sample)
+                anchor = _odometer_anchor(odo_anchor, sample)
                 anchored = anchor is not None
                 run.append(anchor if anchored else previous)
         if (
@@ -978,7 +982,9 @@ def segment_trips(
                 run.pop()
             flush()
             suspicious = True
-            earlier, previous = previous, sample
+            if odo_changed:
+                odo_seen, odo_anchor = odo, sample
+            previous = sample
             continue
         if moving:
             # The gap check does not apply to an anchor just read past: it is
@@ -1007,7 +1013,9 @@ def segment_trips(
                 or int(sample["ts"]) - int(run[-1]["ts"]) > TRIP_GAP_SECONDS
             ):
                 flush()
-        earlier, previous = previous, sample
+        if odo_changed:
+            odo_seen, odo_anchor = odo, sample
+        previous = sample
     flush()
     return trips, tracks
 
@@ -1074,10 +1082,15 @@ def _car_charge_energy(
     ``chargeStatistics`` describes the charge that just completed and stays in
     the state until the next one. It is matched to the session by its
     ``addedRange``: a block belonging to a different charge cannot be attached
-    to this one, so a mismatch leaves the SoC estimate in place.
+    to this one, so a mismatch leaves the SoC estimate in place. The block's
+    own ``chargeTime`` is a second witness (issue #54: a 38 kWh figure appeared
+    on a 54 kWh DC charge) - the car's duration has to be compatible with the
+    session's, or the block is from another charge whose added range merely
+    happens to be close.
     """
     if range_gain is None or range_gain <= 0:
         return None
+    duration = ended - started
     for row in samples:
         ts = int(row["ts"])
         if ts < ended - 60 or ts > ended + 12 * 3600:
@@ -1086,8 +1099,14 @@ def _car_charge_energy(
         usage = _number(row.get("charge_usage_kwh"))
         if added is None or usage is None or usage <= 0:
             continue
-        if abs(added - range_gain) <= max(8.0, added * 0.15):
-            return usage
+        if abs(added - range_gain) > max(8.0, added * 0.15):
+            continue
+        charge_time = _number(row.get("charge_time_ms"))
+        if charge_time is not None and charge_time > 0:
+            own_duration = charge_time / 1000.0
+            if abs(own_duration - duration) > max(300.0, 0.25 * duration):
+                continue
+        return usage
     return None
 
 
@@ -1145,6 +1164,15 @@ def segment_charges(
                 > CHARGE_ENERGY_TOLERANCE * max(energy, 0.1)
             )
         if energy < MIN_CHARGE_KWH:
+            return
+        flagged = any(bool(r.get("charging")) for r in rows)
+        powered = any(
+            (_number(r.get("power_kw")) or 0.0) > CHARGING_POWER_FLOOR_KW
+            for r in rows
+        )
+        if not flagged and not powered and duration < MIN_RISE_CHARGE_SECONDS:
+            # A 1 % SoC step a few seconds wide (seen while driving, or a
+            # rounding wobble) is not a charging session (issue #54).
             return
         powers = [p for p in (_number(r.get("power_kw")) for r in rows) if p is not None]
         peak = max(powers) if powers else None

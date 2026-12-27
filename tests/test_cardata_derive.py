@@ -289,7 +289,9 @@ class LongGapTripStartTest(unittest.TestCase):
         # at the first sample after it.
         self.assertEqual(trips[0]["started_at"], 43200)
 
-    def test_an_odometer_that_changed_across_the_gap_is_not_stale(self):
+    def test_a_car_like_jump_across_the_gap_anchors_at_the_old_reading(self):
+        # 49 km in 49 minutes (60 km/h) is a drive: the trip starts where the
+        # odometer was last read (0), not at the sample that caught it up.
         rows = [
             parked(0, odo=15911.0, soc=72),
             dict(parked(2960, odo=15960.0, soc=60), shift=None, speed_kmh=None),
@@ -298,7 +300,35 @@ class LongGapTripStartTest(unittest.TestCase):
         ]
         trips, _ = derive.segment_trips(rows)
         self.assertEqual(len(trips), 1)
+        self.assertEqual(trips[0]["started_at"], 0)
+
+    def test_an_impossibly_fast_odometer_jump_is_not_anchored(self):
+        # 1 049 km in 49 minutes is no car: the trip starts at the sample that
+        # first reports the new odometer, not at the reading before it.
+        rows = [
+            parked(0, odo=15911.0, soc=72),
+            dict(parked(2960, odo=16960.0, soc=60), shift=None, speed_kmh=None),
+            dict(parked(3080, odo=16987.0, soc=55), shift=None, speed_kmh=None),
+            dict(parked(3600, odo=17010.0, soc=44), shift=None, speed_kmh=None),
+        ]
+        trips, _ = derive.segment_trips(rows)
+        self.assertEqual(len(trips), 1)
         self.assertEqual(trips[0]["started_at"], 2960)
+
+    def test_a_sample_after_the_gap_does_not_move_the_anchor(self):
+        # issue #54 (27 Dec): the store has a sample ~12:59 (HA does not show
+        # it) carrying the old reading; the anchor is still where the odometer
+        # last changed (12:11:45), not the last sample before the advance.
+        rows = [
+            parked(0, odo=15911.0, soc=72),
+            dict(parked(2400, odo=15911.0, soc=72), shift=None, speed_kmh=None),
+            dict(parked(2880, odo=15911.0, soc=72), shift=None, speed_kmh=None),
+            dict(parked(3080, odo=15987.0, soc=55), shift=None, speed_kmh=None),
+            dict(parked(3600, odo=16010.0, soc=44), shift=None, speed_kmh=None),
+        ]
+        trips, _ = derive.segment_trips(rows)
+        self.assertEqual(len(trips), 1)
+        self.assertEqual(trips[0]["started_at"], 0)
 
 
 class ChargeTypeInferenceTest(unittest.TestCase):
@@ -668,6 +698,36 @@ class ChargeFromRiseTest(unittest.TestCase):
     def test_statistics_from_another_charge_are_not_attached(self):
         charges, _ = derive.segment_charges(self._rows(stats=50), capacity_kwh=87.5)
         self.assertAlmostEqual(charges[0]["energy_kwh"], 22.75, places=2)
+
+    def test_statistics_with_a_very_different_duration_are_not_attached(self):
+        # issue #54 (27 Dec): a 38 kWh figure showed on a 54 kWh DC charge; the
+        # car's block had a matching added range, but its own duration said it
+        # was a different (previous) charge.
+        rows = self._rows(stats=134)
+        for row in rows:
+            if row.get("charge_usage_kwh") is not None:
+                row["charge_time_ms"] = 2 * 3600 * 1000
+        charges, _ = derive.segment_charges(rows, capacity_kwh=87.5)
+        self.assertAlmostEqual(charges[0]["energy_kwh"], 22.75, places=2)
+
+    def test_statistics_with_a_compatible_duration_are_attached(self):
+        rows = self._rows(stats=134)
+        for row in rows:
+            if row.get("charge_usage_kwh") is not None:
+                row["charge_time_ms"] = 1330 * 1000
+        charges, _ = derive.segment_charges(rows, capacity_kwh=87.5)
+        self.assertEqual(charges[0]["energy_kwh"], 20.1)
+
+    def test_a_one_percent_blip_is_not_a_charge(self):
+        # issue #54: SoC up 1 % and back within seconds - 0.8 kWh, "0 min",
+        # no charging flag and no power. It must last a while to count.
+        rows = [
+            dict(parked(0, odo=100.0, soc=61), range_km=300),
+            dict(parked(20, odo=100.0, soc=62), range_km=304),
+            dict(parked(40, odo=100.0, soc=61), range_km=300),
+        ]
+        charges, _ = derive.segment_charges(rows, capacity_kwh=80.0)
+        self.assertEqual(charges, [])
 
 
 class DailyTest(unittest.TestCase):
