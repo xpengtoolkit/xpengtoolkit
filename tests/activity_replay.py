@@ -15,6 +15,9 @@ coordinator would see, in order and with their times in seconds:
   interval; the stubs ``mqtt_client`` already refuses as data, such as a
   repeated interval, never reach the tracker);
 * ``widget`` - a REST widget sample (motion, battery, lock and climate);
+* ``hint`` - the ``xpeng.charging_hint`` service armed for some seconds. Not an
+  observation of the car: the tracker ignores it, and the views keep it out
+  of ``is_charging`` (it only raises the request cadence);
 * ``tick`` - a timer firing with nothing new.
 
 Each sequence is one seen in logs from real cars, with the values that
@@ -72,6 +75,7 @@ def frame(
     gun: int | None = None,
     connector: int | None = None,
     charge_power: float | None = None,
+    interval_speed: float | None = None,
 ) -> dict[str, Any]:
     """A vehicle state with only the fields the activity reads."""
     instant: dict[str, Any] = {"hvac": {"hvac_on": hvac}}
@@ -93,8 +97,14 @@ def frame(
     if charge:
         instant["charge"] = charge
     content: dict[str, Any] = {"instant": instant}
+    interval: dict[str, Any] = {}
     if charge_power is not None:
-        content["interval"] = {"charge": {"power": charge_power}}
+        interval["charge"] = {"power": charge_power}
+    if interval_speed is not None:
+        # The car sends it as a string.
+        interval["drive"] = {"speed": f"{interval_speed:f}"}
+    if interval:
+        content["interval"] = interval
     return {"msg_content": content}
 
 
@@ -161,6 +171,9 @@ class Replay:
 
     def widget(self, t: float, **kw: Any) -> "Replay":
         return self._step(t, "widget", **kw)
+
+    def hint(self, t: float, seconds: float) -> "Replay":
+        return self._step(t, "hint", seconds=seconds)
 
     def tick(self, t: float) -> "Replay":
         return self._step(t, "tick")
@@ -269,6 +282,48 @@ def shift_code_3_neither_ends_nor_shows_a_drive(r: Replay) -> None:
 
 
 @sequence
+def a_partial_without_a_drive_block_over_a_held_gear(r: Replay) -> None:
+    """Driving, then nothing with a drive block for a while; a partial
+    without its own drive block (1000 s) is merged onto the held state, whose
+    gear is still D; then P (1300 s).
+
+    The views count the held D as motion again (their clock is stamped at
+    1000 s); the state counts only a gear the frame reported itself, so its
+    drive has run out by then.
+    """
+    r.partial(0, frame(**ON, shift=D, speed=40))
+    r.partial(1000, frame(**ON, shift=D, speed=40), drive_reported=False)
+    r.full(1300, frame(**ON))
+
+
+@sequence
+def setting_off_in_code_3(r: Replay) -> None:
+    """Switched on in P; the car shifts to code 3 and rolls at 1-3 km/h for
+    15 s before it reports D (45 s). That speed comes only in partials with an
+    empty instant and a new interval (30 s, 36 s): no drive block of their own.
+
+    After P (600 s), a partial that does not change the interval (650 s) still
+    carries the last speed in the merged state: not motion. Standing still,
+    the interval speed goes to 0 (690 s); then the car rolls a few metres in
+    code 3 and is put back in P without ever reporting D (700-720 s).
+    """
+    r.full(0, frame(**ON, interval_speed=0))
+    r.partial(30, frame(**ON, interval_speed=1.69),
+              drive_reported=False, interval_reported=True)
+    r.partial(36, frame(**ON, interval_speed=2.87),
+              drive_reported=False, interval_reported=True)
+    r.partial(45, frame(**ON, shift=D, speed=5, interval_speed=2.87))
+    r.partial(600, frame(**ON, interval_speed=1.2))
+    r.partial(650, frame(**ON, interval_speed=1.2), drive_reported=False)
+    r.partial(690, frame(**ON, interval_speed=0),
+              drive_reported=False, interval_reported=True)
+    r.partial(700, frame(**ON, shift=3, interval_speed=0))
+    r.partial(705, frame(**ON, shift=3, interval_speed=2.7),
+              drive_reported=False, interval_reported=True)
+    r.partial(720, frame(**ON, interval_speed=0))
+
+
+@sequence
 def switching_off_ends_motion_evidence(r: Replay) -> None:
     r.full(0, frame(power_mode=1, igon=2))
     r.full(60, frame(power_mode=1, igon=2), odometer_advanced=True)
@@ -322,6 +377,22 @@ def the_widget_catching_up_after_a_charge(r: Replay) -> None:
 
 
 @sequence
+def the_last_percent_of_a_charge(r: Replay) -> None:
+    """The car reports 89% while charging, then the charge ending at its 90%
+    limit (360 s); two minutes later the widget shows 90% (480 s). That is
+    the percent the charge added, not a new charge.
+
+    The car's next full state says 90% (1000 s); after that, a widget at 91%
+    (1500 s) is a rise again.
+    """
+    r.full(0, frame(soc=89, charging_state=2))
+    r.partial(360, frame(charging_state=0))
+    r.widget(480, soc=90)
+    r.full(1000, frame(soc=90, charging_state=0))
+    r.widget(1500, soc=91)
+
+
+@sequence
 def a_stub_followed_by_the_full_state(r: Replay) -> None:
     """A woken car's answer: the cloud's stub, then the state ~0.6 s later."""
     r.full(0, frame(soc=80, charging_state=2))
@@ -354,6 +425,24 @@ def power_without_a_cable_is_not_a_charge(r: Replay) -> None:
         charge_power=1638,
     ))
     r.partial(30, frame(power_mode=1, igon=2))
+
+
+@sequence
+def charge_power_alone_is_a_charge(r: Replay) -> None:
+    """An external charger (#50): interval charge power and no charging_state,
+    with nothing ruling out a cable, and no drive block. Then the power stops
+    (1800 s)."""
+    r.full(0, frame(shift=None, soc=60, charge_power=7.2))
+    r.partial(1800, frame(shift=None, soc=64, charge_power=0))
+
+
+@sequence
+def a_charging_hint_is_not_a_charge(r: Replay) -> None:
+    """A wallbox integration arms the charging hint (700 s) for a sleeping
+    car; the car reports its charge only at 1000 s."""
+    r.full(0, frame(soc=50)).tick(activity.QUIET_SECONDS + 1)
+    r.hint(700, seconds=900).tick(760)
+    r.full(1000, frame(soc=51, charging_state=2))
 
 
 @sequence

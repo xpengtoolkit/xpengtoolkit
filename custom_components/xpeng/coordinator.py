@@ -24,7 +24,7 @@ from .activity import (
     divergences,
     facts_from_state,
     legacy_charging_code,
-    legacy_moving_code,
+    moving_view,
 )
 from .charge_guard import with_previous_charge
 from .charge_port import charge_cable_attached
@@ -170,10 +170,12 @@ class XPengDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # as a fresh reading to the REST-merge and staleness logic, and a 60s
         # tick would wake every entity for a number none of them use.
         self.poll_status: dict[str, Any] = {}
-        #: What the car is doing, as one explicit state (issue #51, step 1).
-        #: Shadow only: evaluated next to vehicle_parked / is_charging /
-        #: motion_evidence_recent, shown on a diagnostic sensor, and logged
-        #: where they disagree. Nothing reads it to decide anything yet.
+        #: What the car is doing, as one explicit state (issue #51, step 1),
+        #: and the motion evidence the views read (step 2: last_motion_at and
+        #: last_odometer_advance_at are held here). The state itself is still
+        #: shadow: shown on a diagnostic sensor and logged where it disagrees
+        #: with vehicle_parked / is_charging / motion_evidence_recent, but
+        #: nothing reads it to decide anything yet.
         self.activity = ActivityTracker()
         self.activity_divergence: list[str] = []
         self._last_full_data: dict[str, Any] | None = None
@@ -239,19 +241,6 @@ class XPengDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         #: moves that clock while the lock state stays hours old (issue #32),
         #: which is why the lock and trunk expose this one's age instead.
         self.door_data_timestamp: datetime | None = None
-        #: When the last accepted state showed the car *moving* (speed, or a
-        #: shift other than P), or when the REST fallback saw it move while the
-        #: push stream was silent (odometer ahead, or a drive state that is not
-        #: P - see drive_evidence.rest_motion_evidence). A frame that shows P
-        #: resets it to 0.0. The watchdog reads this to justify an escalation a
-        #: force-upload cannot turn into a wake - see
-        #: watchdog_policy.should_escalate_moving and drive_evidence.py.
-        self.last_motion_at: float = 0.0
-        #: When an accepted frame carried an odometer ahead of the one held
-        #: (issue #35). Separate from ``last_motion_at`` because it survives a
-        #: frame that *says* P: a stale ``instant.drive`` block must not be able
-        #: to reset the only evidence that the car is actually moving.
-        self.last_odometer_advance_at: float = 0.0
         #: When the REST fallback last found its widget *behind* what we hold
         #: (issue #34, 2026-11-27). Nothing in the fallback can recover from
         #: that - the cloud's own snapshot is older than ours - so it is
@@ -545,6 +534,9 @@ class XPengDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Absent means the frame is treated as carrying a drive block; MQTT
         # partials without their own drive block send False.
         has_drive_data = data.pop("has_drive_data", True)
+        # Whether this frame changed the interval drive block (speed, position).
+        # Only the activity state reads it; absent means no.
+        has_interval_drive = data.pop("has_interval_drive", False)
         # For the local recorder: a sample of this frame may carry speed/gear
         # only when the frame itself (or a state it replaced) reported them
         # (#54). A partial without a drive block has nothing to say about them.
@@ -617,8 +609,7 @@ class XPengDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # Issue #35: the odometer moved, so the car is moving - whatever the
             # drive block, which may be hours old, still claims. Set after
             # note_drive_evidence so a "P" in that stale block cannot clear it.
-            self.last_odometer_advance_at = time.time()
-            self.last_motion_at = self.last_odometer_advance_at
+            self._activity_tracker().note_odometer_advance(time.time())
         if has_fresh_energy_data and energy_moved(data, previous):
             # A repeated full snapshot is the fan-out replaying itself, not the
             # car reporting: do not let it hold the fallback gate shut (#34).
@@ -631,7 +622,10 @@ class XPengDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 frame_now,
                 frame_kind,
                 self._activity_facts(
-                    data, drive_reported=has_drive_data, odometer_advanced=advanced
+                    data,
+                    drive_reported=has_drive_data,
+                    interval_reported=has_interval_drive,
+                    odometer_advanced=advanced,
                 ),
             )
         except Exception:  # noqa: BLE001 - a diagnostic must not break ingest
@@ -676,13 +670,17 @@ class XPengDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     # ------------------------------------------------------------------
     @staticmethod
     def _activity_facts(
-        data: Any, drive_reported: bool = True, odometer_advanced: bool = False
+        data: Any,
+        drive_reported: bool = True,
+        interval_reported: bool = False,
+        odometer_advanced: bool = False,
     ):
         return facts_from_state(
             data,
             drive_view=drive_view,
             is_charging=state_is_charging,
             drive_reported=drive_reported,
+            interval_reported=interval_reported,
             odometer_advanced=odometer_advanced,
         )
 
@@ -702,8 +700,8 @@ class XPengDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def update_activity(self, now: float | None = None) -> None:
         """Re-derive the activity state; log a change, and a disagreement.
 
-        Never raises: this runs inside ingest and the timers, and is only a
-        diagnostic until the views are moved onto it.
+        Never raises: this runs inside ingest and the timers, and the state is
+        still only a diagnostic (the views read the evidence, not the state).
         """
         try:
             now = time.time() if now is None else now
@@ -718,19 +716,13 @@ class XPengDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     change.reason,
                 )
             parked = self.vehicle_parked
-            moving = parked is False or self.motion_evidence_recent()
             charging = self.is_charging
             found = divergences(
                 tracker.state,
-                legacy_moving=moving,
+                legacy_moving=moving_view(parked, tracker.motion_recent(now)),
                 legacy_charging=charging,
                 code=tracker.code,
-                legacy_moving_code=legacy_moving_code(
-                    moving=moving,
-                    vehicle_parked=parked,
-                    last_motion_at=self.last_motion_at,
-                    last_odometer_advance_at=self.last_odometer_advance_at,
-                ),
+                legacy_moving_code=tracker.moving_code(now, parked),
                 legacy_charging_code=legacy_charging_code(
                     charging, self._last_full_data
                 ),
@@ -1875,8 +1867,52 @@ class XPengDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         not a latch: a car parked after the drive must fall back to the
         sleeping-car cadence, or every parked evening would be force-uploaded.
         """
-        newest = max(self.last_motion_at, self.last_odometer_advance_at)
-        return bool(newest) and (time.time() - newest) < seconds
+        return self._activity_tracker().motion_recent(time.time(), seconds)
+
+    def _activity_tracker(self) -> ActivityTracker:
+        """The activity tracker, which holds the views' motion evidence.
+
+        Created here if missing: test doubles build the coordinator with
+        object.__new__ and never run __init__.
+        """
+        tracker = self.__dict__.get("activity")
+        if tracker is None:
+            tracker = self.__dict__["activity"] = ActivityTracker()
+        return tracker
+
+    @property
+    def last_motion_at(self) -> float:
+        """When something last showed the car moving; 0.0 once a P cleared it.
+
+        A speed or a gear other than P in an accepted state, an odometer
+        advance, or the REST fallback seeing it move while the push stream was
+        silent (odometer ahead, or a drive state that is not P - see
+        drive_evidence.rest_motion_evidence). A frame with its own drive block
+        showing P resets it. The watchdog reads this to justify an escalation a
+        force-upload cannot turn into a wake - see
+        watchdog_policy.should_escalate_moving. Held by the activity tracker
+        (``view_motion_at``); the rules are ``ActivityTracker.note_*``.
+        """
+        return self._activity_tracker().view_motion_at
+
+    @last_motion_at.setter
+    def last_motion_at(self, value: float) -> None:
+        self._activity_tracker().view_motion_at = value
+
+    @property
+    def last_odometer_advance_at(self) -> float:
+        """When an accepted frame carried an odometer ahead of the one held.
+
+        Issue #35. Separate from ``last_motion_at`` because it survives a frame
+        that *says* P: a stale ``instant.drive`` block must not be able to
+        reset the only evidence that the car is actually moving. Held by the
+        activity tracker (``view_odometer_at``).
+        """
+        return self._activity_tracker().view_odometer_at
+
+    @last_odometer_advance_at.setter
+    def last_odometer_advance_at(self, value: float) -> None:
+        self._activity_tracker().view_odometer_at = value
 
     @property
     def parking_view(self) -> dict[str, Any]:
@@ -1900,12 +1936,14 @@ class XPengDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         leaves it alone: no evidence is not evidence of parking.
         """
         view = drive_view(data)
-        if view["moving"]:
-            self.last_motion_at = time.time()
-        elif view["parked"] and allow_clear:
-            # Only a frame that carried its own drive block may
-            # say "parked"; a merged-in old P must not wipe REST motion evidence.
-            self.last_motion_at = 0.0
+        # Only a frame that carried its own drive block may say "parked"; a
+        # merged-in old P must not wipe REST motion evidence.
+        self._activity_tracker().note_drive(
+            time.time(),
+            moving=view["moving"],
+            parked=view["parked"],
+            allow_clear=allow_clear,
+        )
 
     @property
     def external_charging_hint(self) -> bool:

@@ -49,10 +49,12 @@ path). The caller extracts :class:`Facts` with :func:`facts_from_state`, giving
 it the drive and charging rules the coordinator already uses, so both read a
 state the same way.
 
-Step 1 of issue #51: nothing acts on this yet. The coordinator evaluates it next
-to the existing views, exposes it on a diagnostic sensor, and logs where the
-two disagree, so the states can be checked against real cars before anything
-is driven by them.
+Step 1 of issue #51: nothing acts on the state yet. The coordinator evaluates
+it next to the existing views, exposes it on a diagnostic sensor, and logs
+where the two disagree, so the states can be checked against real cars before
+anything is driven by them. Step 2: the views are defined here too, over the
+same readers and the evidence this tracker holds, with their rules unchanged
+(see "The views" below).
 """
 
 from __future__ import annotations
@@ -67,6 +69,10 @@ NOT_READY = "not_ready"
 DRIVING = "driving"
 CHARGING = "charging"
 NOT_ANSWERING = "not_answering"
+
+#: ``drive_evidence.GEAR_CODE_3``, the gear ``drive_view`` reports for shift
+#: code 3; repeated so this module keeps no sibling import.
+GEAR_CODE_3 = "3"
 
 #: Every state the tracker can be in, for the enum sensor's options.
 STATES: tuple[str, ...] = (
@@ -113,6 +119,12 @@ class Facts:
     ``drive_reported`` is whether the frame carried its own drive block: only
     then may ``parked`` clear the motion evidence (a merged-in old P must not
     wipe it, see ``coordinator.note_drive_evidence``).
+
+    ``interval_moving`` is a speed above zero in an interval drive block that
+    this frame itself changed. The car sets off in code 3 and rolls for 5 to 15
+    s before it reports D, and that speed comes only in partials with an empty
+    instant and a new interval: no drive block, so ``moving`` alone would wait
+    for the D, and a car that rolls a few metres in code 3 never reports one.
     """
 
     power_on: bool | None = None
@@ -121,6 +133,7 @@ class Facts:
     moving: bool = False
     parked: bool | None = None
     drive_reported: bool = True
+    interval_moving: bool = False
     charging: bool = False
     hvac_on: bool = False
     locked: bool | None = None
@@ -137,21 +150,13 @@ def _section(data: Any, name: str) -> dict[str, Any]:
     return section if isinstance(section, dict) else {}
 
 
-def _is_shift_3(shift: Any) -> bool:
-    if isinstance(shift, bool):
-        return False
-    try:
-        return int(shift) == 3
-    except (TypeError, ValueError):
-        return False
-
-
 def facts_from_state(
     data: Any,
     *,
     drive_view: Callable[[Any], dict[str, Any]],
     is_charging: Callable[[Any], bool],
     drive_reported: bool = True,
+    interval_reported: bool = False,
     odometer_advanced: bool = False,
 ) -> Facts:
     """Read an accepted vehicle state into :class:`Facts`.
@@ -159,7 +164,8 @@ def facts_from_state(
     ``drive_view`` and ``is_charging`` are ``drive_evidence.view`` and
     ``energy_guard.state_is_charging``: passed in rather than imported so this
     module stays loadable on its own, and so the tracker reads parking and
-    charging exactly as the coordinator does.
+    charging exactly as the coordinator does. ``interval_reported`` is whether
+    this frame changed the interval drive block (see :class:`Facts`).
     """
     power = _section(data, "power")
     power_on: bool | None = None
@@ -171,13 +177,18 @@ def facts_from_state(
         power_on = power.get("power_mode") == 1 or power.get("car_igon_state") == 2
     view = drive_view(data) or {}
     parked = view.get("parked")
-    if parked and _is_shift_3(_section(data, "drive").get("shift_state")):
-        # Code 3 is read as parked elsewhere, but the car also reports it
-        # rolling at 1-3 km/h mid-drive and for a few seconds before P (4):
-        # it neither ends a drive nor shows one.
+    if parked and view.get("gear") == GEAR_CODE_3:
+        # Code 3 is parked to the views (drive_evidence.PARK_SHIFT_CODES), but
+        # the car also reports it rolling at 1-3 km/h mid-drive and for a few
+        # seconds before P (4): it neither ends a drive nor shows one.
         parked = None
     door = _section(data, "door")
     lock = door.get("driver_door_lock_st")
+    interval_speed: float | None
+    try:
+        interval_speed = float(view.get("interval_speed"))
+    except (TypeError, ValueError):
+        interval_speed = None
     soc = _section(data, "charge").get("battery_soc")
     try:
         soc = float(soc) if soc is not None and float(soc) >= 0 else None
@@ -189,6 +200,9 @@ def facts_from_state(
         moving=bool(view.get("moving")),
         parked=parked,
         drive_reported=drive_reported,
+        interval_moving=bool(
+            interval_reported and interval_speed is not None and interval_speed > 0
+        ),
         charging=bool(is_charging(data)),
         hvac_on=_section(data, "hvac").get("hvac_on") == 1,
         locked=None if lock is None else lock != 0,
@@ -223,6 +237,9 @@ class ActivityTracker:
     odometer_at: float = 0.0
     unlocked_at: float = 0.0
     car_soc: float | None = None
+    car_soc_at: float = 0.0
+    #: When the car last reported a charge ending (charging, then not).
+    charge_ended_at: float = 0.0
     widget_charge_at: float = 0.0
     widget_charge_reason: str | None = None
     #: The lock and climate of the newest widget sample that had them.
@@ -236,6 +253,12 @@ class ActivityTracker:
     code: str = "no_report_yet"
     since: float = 0.0
     previous: str | None = None
+    #: The views' motion evidence (see "The views" below): the coordinator's
+    #: ``last_motion_at`` and ``last_odometer_advance_at`` are these. Kept
+    #: apart from ``motion_at`` / ``odometer_at`` above because the views and
+    #: the state end a drive differently, and the views keep their rules.
+    view_motion_at: float = 0.0
+    view_odometer_at: float = 0.0
 
     # -- observations --------------------------------------------------------
 
@@ -265,7 +288,10 @@ class ActivityTracker:
             self.widget_charge_at = 0.0
             if facts.soc is not None:
                 self.car_soc = facts.soc
-        if facts.drive_reported and facts.moving:
+                self.car_soc_at = now
+        if before is not None and before.charging and not facts.charging:
+            self.charge_ended_at = now
+        if (facts.drive_reported and facts.moving) or facts.interval_moving:
             self.motion_at = now
             self.motion_reason = "the car reports a gear or speed"
             self.motion_code = "gear_or_speed"
@@ -335,11 +361,64 @@ class ActivityTracker:
         # the widget lags, and catching up with the car is not a rise.
         # Observed: a widget going 89% -> 90% twenty minutes after the car had
         # reported 90% and stopped charging.
-        if soc is not None and self.car_soc is not None and soc > self.car_soc:
+        #
+        # A charge that ended after the car's last battery reading may have
+        # added a percent the car has not reported yet, so the widget may show
+        # one more. Observed: the car reported 89%, then the end of a charge at
+        # its 90% limit; two minutes later the widget showed 90%.
+        allowed = self.car_soc
+        if allowed is not None and self.charge_ended_at > self.car_soc_at:
+            allowed += 1
+        if soc is not None and allowed is not None and soc > allowed:
             self.widget_charge_at = now
             self.widget_charge_reason = (
                 f"REST: battery {self.car_soc:.0f}% -> {soc:.0f}%"
             )
+
+    # -- the views' motion evidence ---------------------------------------------
+
+    def note_drive(
+        self, now: float, *, moving: bool, parked: bool | None, allow_clear: bool
+    ) -> None:
+        """An accepted state's drive verdict, for the views' motion evidence.
+
+        ``moving`` and ``parked`` are ``drive_evidence.view``'s for the held
+        state. Motion counts whether or not the frame carried its own drive
+        block; only a frame that did (``allow_clear``) may clear it with P, so
+        a merged-in old P cannot wipe REST motion evidence. Code 3 is P here.
+        """
+        if moving:
+            self.view_motion_at = now
+        elif parked and allow_clear:
+            self.view_motion_at = 0.0
+
+    def note_odometer_advance(self, now: float) -> None:
+        """The odometer moved (issue #35): motion, whatever the drive block says.
+
+        Its own clock survives a P, so a stale drive block cannot reset the
+        only evidence that the car is moving. It also stamps the motion clock,
+        which the watchdog's moving-car escalation reads on its own.
+        """
+        self.view_odometer_at = now
+        self.view_motion_at = now
+
+    def motion_recent(self, now: float, seconds: float = MOTION_SECONDS) -> bool:
+        """The views' ``motion_evidence_recent``: either clock within ``seconds``.
+
+        A recent window, not a latch: a car parked after a drive falls back to
+        the sleeping-car cadence once it runs out.
+        """
+        newest = max(self.view_motion_at, self.view_odometer_at)
+        return bool(newest) and (now - newest) < seconds
+
+    def moving_code(self, now: float, parked: bool | None) -> str:
+        """Which rule makes the views say moving, or not (:data:`LEGACY_CODES`)."""
+        return legacy_moving_code(
+            moving=moving_view(parked, self.motion_recent(now)),
+            vehicle_parked=parked,
+            last_motion_at=self.view_motion_at,
+            last_odometer_advance_at=self.view_odometer_at,
+        )
 
     # -- derivation ----------------------------------------------------------
 
@@ -474,6 +553,38 @@ REASON_CODES: tuple[str, ...] = (
     "reporting",           # reported within QUIET_SECONDS
     "quiet",               # nothing for QUIET_SECONDS
 )
+
+# -- the views ---------------------------------------------------------------
+#
+# The coordinator's three views answer narrower questions than the state, and
+# each has an edge that is deliberate. They are defined here, next to the
+# state, and computed from the same readers (issue #51, step 2); what they
+# return is unchanged, which the replay sequences check step by step.
+#
+# ``vehicle_parked`` - ``drive_evidence.view(held)["parked"]``: True for P or
+#   shift code 3, False for another gear or a speed, None when the held state
+#   has no readable drive block. It is a verdict about the gear, not the
+#   opposite of moving: a car in P whose odometer advances is parked *and*
+#   moving (#35), and None counts as not moving. The energy guards key on it.
+# ``is_charging`` - ``energy_guard.state_is_charging(held)``: charging_state
+#   2, or interval charge power with no cable ruled out (#50). The external
+#   charging hint (the ``xpeng.charging_hint`` service) is deliberately not
+#   part of it: the hint only makes the integration ask more often, and never
+#   wakes the car, so it is an input to the request cadence, not a view.
+# ``motion_evidence_recent()`` - :meth:`ActivityTracker.motion_recent` over
+#   the evidence recorded by ``note_drive`` and ``note_odometer_advance``,
+#   and the REST merge's motion (the coordinator stamps ``last_motion_at``,
+#   which is ``view_motion_at``).
+#
+# Where the state disagrees with them, the views keep their rules here and the
+# difference is logged (``divergences``); changing a view is a separate,
+# deliberate change.
+
+
+def moving_view(parked: bool | None, motion_recent: bool) -> bool:
+    """The views' "moving": the request cadence's notion of driving."""
+    return parked is False or motion_recent
+
 
 #: Why the existing views say what they say, as ``divergences`` reports it.
 #: Moving: ``vehicle_parked is False`` (``not_parked``), else the newer of

@@ -78,16 +78,51 @@ def _as_float(value: Any) -> float | None:
     return None
 
 
-def _shift_park(shift: Any) -> bool | None:
-    """Whether a shift_state means parked; None when it cannot be read."""
+#: What :func:`read_gear` returns for a value it can read but that names no
+#: gear (a label other than P/D/R/N, or a code other than 0-4).
+GEAR_UNKNOWN = "?"
+#: What :func:`read_gear` returns for shift code 3. ``const.SHIFT_STATES``
+#: labels it P and :data:`PARK_SHIFT_CODES` counts it as parked, but the car
+#: also reports it mid-drive while rolling at 1-3 km/h and for a few seconds
+#: before P (4), so the activity state reads it as neither parked nor moving.
+GEAR_CODE_3 = "3"
+#: Shift codes as the car sends them (``const.SHIFT_STATES``), without the
+#: Home Assistant import.
+_GEAR_CODES: dict[int, str] = {0: "N", 1: "D", 2: "R", 3: GEAR_CODE_3, 4: "P"}
+
+
+def read_gear(shift: Any) -> str | None:
+    """The gear a ``shift_state`` names: the one reading of the gear.
+
+    ``"P"``, ``"D"``, ``"R"`` or ``"N"``; :data:`GEAR_CODE_3` for code 3;
+    :data:`GEAR_UNKNOWN` for a value that can be read but names no gear; None
+    when there is nothing to read. Labels come from the push, small ints from
+    the REST widget. The parked verdict (:func:`view`), the vehicle mode
+    (:func:`vehicle_mode`) and the activity state all read the gear through
+    this, and differ only in what they make of code 3 and of an unknown value.
+    """
     if isinstance(shift, str):
-        return shift.strip().upper() == "P"
+        label = shift.strip().upper()
+        return label if label in ("P", "D", "R", "N") else GEAR_UNKNOWN
     if isinstance(shift, bool) or shift is None:
         return None
     try:
-        return int(shift) in PARK_SHIFT_CODES
+        code = int(shift)
     except (TypeError, ValueError):
         return None
+    return _GEAR_CODES.get(code, GEAR_UNKNOWN)
+
+
+def _shift_park(shift: Any) -> bool | None:
+    """Whether a shift_state means parked; None when it cannot be read.
+
+    P and code 3 (:data:`PARK_SHIFT_CODES`) are parked; any other readable
+    value, a gear or not, is not.
+    """
+    gear = read_gear(shift)
+    if gear is None:
+        return None
+    return gear in ("P", GEAR_CODE_3)
 
 
 def view(state: Any) -> dict[str, Any]:
@@ -146,6 +181,7 @@ def view(state: Any) -> dict[str, Any]:
         "parked": parked,
         "reason": reason,
         "moving": moving,
+        "gear": read_gear(shift_state) if drive else None,
         "shift_state": shift_state,
         "instant_speed": instant_speed,
         "interval_speed": interval_speed,
@@ -377,19 +413,11 @@ def vehicle_mode(state: Any) -> str | None:
     instant = content.get("instant") if isinstance(content, dict) else None
     raw_mode = _as_float(_dig(instant, ("ext", "vehicleMode")))
     mode = _VEHICLE_MODE_LABELS.get(int(raw_mode)) if raw_mode is not None else None
-    shift = _dig(instant, ("drive", "shift_state"))
-    shift_park = _shift_park(shift)
-    if isinstance(shift, str) and shift.strip().upper() not in ("P", "D", "R", "N"):
-        shift_park = None  # an unknown label is not a gear
-    elif not isinstance(shift, str) and shift_park is False:
-        try:
-            if int(shift) not in (0, 1, 2):  # const.SHIFT_STATES: N, D, R
-                shift_park = None
-        except (TypeError, ValueError):
-            shift_park = None
-    if shift_park is False:
+    gear = read_gear(_dig(instant, ("drive", "shift_state")))
+    # An unknown value is not a gear, so it leaves the reported mode alone.
+    if gear in ("D", "R", "N"):
         return _VEHICLE_MODE_LABELS[VEHICLE_MODE_DRIVING]
-    if shift_park is True and mode == _VEHICLE_MODE_LABELS[VEHICLE_MODE_DRIVING]:
+    if gear in ("P", GEAR_CODE_3) and mode == _VEHICLE_MODE_LABELS[VEHICLE_MODE_DRIVING]:
         return _VEHICLE_MODE_LABELS[1]
     return mode
 

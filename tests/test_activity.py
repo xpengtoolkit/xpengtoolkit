@@ -187,6 +187,25 @@ class Scenarios(unittest.TestCase):
         self.assertEqual(r.states, [A.ON_IN_P, A.DRIVING, A.ON_IN_P])
         self.assertEqual(r.state, A.ON_IN_P)
 
+    def test_a_partial_without_a_drive_block_over_a_held_gear(self):
+        r = play("a_partial_without_a_drive_block_over_a_held_gear")
+        # The held D is not a report: the drive ran out at 900 s.
+        self.assertEqual(r.state_at(1000), A.ON_IN_P)
+        self.assertEqual(r.states, [A.DRIVING, A.ON_IN_P])
+
+    def test_setting_off_in_code_3(self):
+        r = play("setting_off_in_code_3")
+        # The speed in the interval partial is the drive's start, not the D.
+        self.assertEqual(r.state_at(0), A.ON_IN_P)
+        self.assertEqual(r.state_at(30), A.DRIVING)
+        self.assertEqual(r.state_at(600), A.ON_IN_P)
+        # A merged speed the frame did not report is not motion.
+        self.assertEqual(r.state_at(650), A.ON_IN_P)
+        # Code 3 alone is not a drive; its speed is, without a D.
+        self.assertEqual(r.state_at(700), A.ON_IN_P)
+        self.assertEqual(r.state_at(705), A.DRIVING)
+        self.assertEqual(r.state, A.ON_IN_P)
+
     def test_switching_off_ends_motion_evidence(self):
         r = play("switching_off_ends_motion_evidence")
         self.assertEqual(r.state_at(60), A.DRIVING)
@@ -217,6 +236,14 @@ class Scenarios(unittest.TestCase):
         r = play("the_widget_catching_up_after_a_charge")
         self.assertEqual(r.states, [A.AWAKE, A.ASLEEP])
 
+    def test_the_last_percent_of_a_charge(self):
+        r = play("the_last_percent_of_a_charge")
+        self.assertEqual(r.state_at(360), A.AWAKE)
+        # The percent the ended charge added is not a new charge.
+        self.assertEqual(r.state_at(480), A.AWAKE)
+        # Once the car has reported it, a rise above it is.
+        self.assertEqual(r.state_at(1500), A.CHARGING)
+
     def test_a_stub_followed_by_the_full_state(self):
         self.assertEqual(play("a_stub_followed_by_the_full_state").states, [A.CHARGING])
 
@@ -236,6 +263,16 @@ class Scenarios(unittest.TestCase):
         self.assertEqual(
             r.log[0][2], "power mode 1 with the ignition off: not ready to drive"
         )
+
+    def test_charge_power_alone_is_a_charge(self):
+        r = play("charge_power_alone_is_a_charge")
+        self.assertEqual(r.states, [A.CHARGING, A.AWAKE])
+        self.assertEqual(r.log[0][2], "the car reports a charge")
+
+    def test_a_charging_hint_is_not_a_charge(self):
+        r = play("a_charging_hint_is_not_a_charge")
+        self.assertEqual(r.state_at(760), A.ASLEEP)
+        self.assertEqual(r.states, [A.AWAKE, A.ASLEEP, A.CHARGING])
 
     def test_the_link_drops_during_a_charge(self):
         r = play("the_link_drops_during_a_charge")
