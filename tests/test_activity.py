@@ -236,6 +236,14 @@ class Scenarios(unittest.TestCase):
         r = play("the_widget_catching_up_after_a_charge")
         self.assertEqual(r.states, [A.AWAKE, A.ASLEEP])
 
+    def test_the_last_percent_of_a_charge(self):
+        r = play("the_last_percent_of_a_charge")
+        self.assertEqual(r.state_at(360), A.AWAKE)
+        # The percent the ended charge added is not a new charge.
+        self.assertEqual(r.state_at(480), A.AWAKE)
+        # Once the car has reported it, a rise above it is.
+        self.assertEqual(r.state_at(1500), A.CHARGING)
+
     def test_a_stub_followed_by_the_full_state(self):
         self.assertEqual(play("a_stub_followed_by_the_full_state").states, [A.CHARGING])
 

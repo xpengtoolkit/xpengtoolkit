@@ -377,6 +377,22 @@ def the_widget_catching_up_after_a_charge(r: Replay) -> None:
 
 
 @sequence
+def the_last_percent_of_a_charge(r: Replay) -> None:
+    """The car reports 89% while charging, then the charge ending at its 90%
+    limit (360 s); two minutes later the widget shows 90% (480 s). That is
+    the percent the charge added, not a new charge.
+
+    The car's next full state says 90% (1000 s); after that, a widget at 91%
+    (1500 s) is a rise again.
+    """
+    r.full(0, frame(soc=89, charging_state=2))
+    r.partial(360, frame(charging_state=0))
+    r.widget(480, soc=90)
+    r.full(1000, frame(soc=90, charging_state=0))
+    r.widget(1500, soc=91)
+
+
+@sequence
 def a_stub_followed_by_the_full_state(r: Replay) -> None:
     """A woken car's answer: the cloud's stub, then the state ~0.6 s later."""
     r.full(0, frame(soc=80, charging_state=2))

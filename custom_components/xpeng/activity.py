@@ -237,6 +237,9 @@ class ActivityTracker:
     odometer_at: float = 0.0
     unlocked_at: float = 0.0
     car_soc: float | None = None
+    car_soc_at: float = 0.0
+    #: When the car last reported a charge ending (charging, then not).
+    charge_ended_at: float = 0.0
     widget_charge_at: float = 0.0
     widget_charge_reason: str | None = None
     #: The lock and climate of the newest widget sample that had them.
@@ -285,6 +288,9 @@ class ActivityTracker:
             self.widget_charge_at = 0.0
             if facts.soc is not None:
                 self.car_soc = facts.soc
+                self.car_soc_at = now
+        if before is not None and before.charging and not facts.charging:
+            self.charge_ended_at = now
         if (facts.drive_reported and facts.moving) or facts.interval_moving:
             self.motion_at = now
             self.motion_reason = "the car reports a gear or speed"
@@ -355,7 +361,15 @@ class ActivityTracker:
         # the widget lags, and catching up with the car is not a rise.
         # Observed: a widget going 89% -> 90% twenty minutes after the car had
         # reported 90% and stopped charging.
-        if soc is not None and self.car_soc is not None and soc > self.car_soc:
+        #
+        # A charge that ended after the car's last battery reading may have
+        # added a percent the car has not reported yet, so the widget may show
+        # one more. Observed: the car reported 89%, then the end of a charge at
+        # its 90% limit; two minutes later the widget showed 90%.
+        allowed = self.car_soc
+        if allowed is not None and self.charge_ended_at > self.car_soc_at:
+            allowed += 1
+        if soc is not None and allowed is not None and soc > allowed:
             self.widget_charge_at = now
             self.widget_charge_reason = (
                 f"REST: battery {self.car_soc:.0f}% -> {soc:.0f}%"
