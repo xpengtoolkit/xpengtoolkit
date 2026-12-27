@@ -25,8 +25,11 @@ static paths must still be registered exactly once.
 
 from __future__ import annotations
 
+import ast
 import importlib.util
+import json
 import pathlib
+import re
 import sys
 import types
 import unittest
@@ -182,6 +185,81 @@ class ChargeCostPanelTests(unittest.TestCase):
         api = (PANEL_PATH.parent / "cardata_api.py").read_text()
         self.assertIn('url = "/api/xpeng/cardata/charge_cost"', api)
         self.assertIn("CardataChargeCostView", api)
+
+
+class PanelTranslationTests(unittest.TestCase):
+    """Every text of the panel has a French entry, and no entry is orphaned."""
+
+    TEXT = r'"(?:[^"\\]|\\.)*"'
+
+    def setUp(self) -> None:
+        source = PANEL_JS.read_text(encoding="utf-8")
+        block, self.code = source.split("  const I18N = {\n", 1)[1].split("\n  };\n", 1)
+        self.head = source.split("  const I18N = {\n", 1)[0]
+        self.languages = {}
+        for name, body in re.findall(r"^    (\w+): \{\n(.*?)^    \},", block + "\n", re.S | re.M):
+            pairs = []
+            for line in body.splitlines():
+                pairs.extend(json.loads("{" + line.strip().rstrip(",") + "}").items())
+            self.languages[name] = pairs
+
+    def _used(self) -> set[str]:
+        """Texts passed to t(), directly or as either side of a condition."""
+        call = re.compile(
+            rf"(?<![\w.])t\((?:[^\",()]*(?:\"\w+\"\s*)?\?\s*)?({self.TEXT})(?:\s*:\s*({self.TEXT}))?"
+        )
+        used = {json.loads(text) for pair in call.findall(self.code) for text in pair if text}
+        tabs = self.head.split("const TABS = [", 1)[1].split("];", 1)[0]
+        return used | set(re.findall(r'\["\w+", "([^"]+)"\]', tabs))
+
+    def _server(self) -> set[str]:
+        """English sentences the API sends, which the panel looks up as is."""
+        tree = ast.parse((PANEL_PATH.parent / "cardata_analytics.py").read_text(encoding="utf-8"))
+        return {
+            node.value for node in ast.walk(tree)
+            if isinstance(node, ast.Constant) and isinstance(node.value, str)
+        }
+
+    def test_every_text_is_translated(self):
+        for name, pairs in self.languages.items():
+            with self.subTest(language=name):
+                self.assertEqual(self._used() - {key for key, _ in pairs}, set())
+
+    def test_no_entry_is_unused_or_repeated(self):
+        known = self._used() | self._server()
+        for name, pairs in self.languages.items():
+            with self.subTest(language=name):
+                keys = [key for key, _ in pairs]
+                self.assertEqual(set(keys) - known, set())
+                self.assertEqual(len(keys), len(set(keys)))
+
+    def test_placeholders_and_markup_survive(self):
+        parts = re.compile(r"\{\w+\}|</?\w+>")
+        for name, pairs in self.languages.items():
+            for key, value in pairs:
+                for text in value.values() if isinstance(value, dict) else [value]:
+                    with self.subTest(language=name, key=key):
+                        self.assertEqual(sorted(parts.findall(key)), sorted(parts.findall(text)))
+                if isinstance(value, dict):
+                    self.assertIn("other", value)
+
+    def test_the_server_sentences_are_translated(self):
+        """A reworded API sentence must not silently fall back to English."""
+        analytics = self._server()
+        for sentence in (
+            "Pack health needs a capacity measurement",
+            "Rates compare whole park sessions",
+            "No recorded condition separates",
+            "A comparison needs at least two long parks",
+            "No wake-up recorded yet",
+            "12 V socket (trunk power)",
+            "neither recorded",
+        ):
+            full = [text for text in analytics if text.startswith(sentence)]
+            self.assertEqual(len(full), 1, sentence)
+            for name, pairs in self.languages.items():
+                with self.subTest(language=name, sentence=sentence):
+                    self.assertIn(full[0], dict(pairs))
 
 
 if __name__ == "__main__":
