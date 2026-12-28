@@ -934,6 +934,10 @@ def segment_trips(
     # reading was really seen (issue #54).
     odo_seen: float | None = None
     odo_anchor: Mapping[str, Any] | None = None
+    # When the car last showed a charge (charging flag, or a stationary SoC /
+    # range rise - the charge rule's evidence). An odometer anchor may not
+    # reach back past it: the car was charging, not driving, in that gap (#54).
+    charge_ts: int | None = None
     # Set when a "moving" sample turned out to be a stale drive block: motion
     # by gear or speed is trusted again only once the odometer advances.
     suspicious = False
@@ -944,6 +948,8 @@ def segment_trips(
         moving = is_moving(sample)
         advanced = odometer_advanced(previous, sample)
         anchored = False
+        if bool(sample.get("charging")) or _charge_rise(sample, previous):
+            charge_ts = ts
         if suspicious:
             if advanced:
                 suspicious = False
@@ -959,7 +965,24 @@ def segment_trips(
             # odometer was last really seen instead - see _odometer_anchor.
             moving = True
             if not run:
+                # Issue #54 (28 Dec): the anchor must not reach back across a
+                # charge - a 247 km trip started 3 hours before a 8 -> 88 %
+                # charge because the odometer had not changed during it.
                 anchor = _odometer_anchor(odo_anchor, sample)
+                if (
+                    anchor is not None
+                    and charge_ts is not None
+                    and int(anchor["ts"]) < charge_ts
+                ):
+                    anchor = None
+                if anchor is None:
+                    # The odometer-change anchor was too old or crossed a
+                    # charge. The sample right before the advance is the other
+                    # candidate: across a long gap the flush below drops it, but
+                    # when the jump from it is a car-like average (a 1 km hop
+                    # between two 15-minute parked samples, 3.75 km/h) it is the
+                    # trip start (issue #54, 23 Dec 18:14).
+                    anchor = _odometer_anchor(previous, sample)
                 anchored = anchor is not None
                 run.append(anchor if anchored else previous)
         if (

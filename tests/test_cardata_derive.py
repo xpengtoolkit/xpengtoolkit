@@ -302,6 +302,36 @@ class LongGapTripStartTest(unittest.TestCase):
         self.assertEqual(len(trips), 1)
         self.assertEqual(trips[0]["started_at"], 0)
 
+    def test_the_anchor_does_not_reach_back_across_a_charge(self):
+        # issue #54 (28 Dec): 13:39:51 16 057 km / 8 %; a charge to 88 % at
+        # 13:57:53 (odometer unchanged); 13:59:53 16 060 km. The trip must not
+        # start before the charge.
+        rows = [
+            dict(parked(0, odo=16057.0, soc=8), shift=None, speed_kmh=None),
+            dict(parked(1080, odo=16057.0, soc=88), shift=None, speed_kmh=None),
+            dict(parked(1200, odo=16060.0, soc=88), shift=None, speed_kmh=None),
+            dict(parked(1800, odo=16062.0, soc=88), shift=None, speed_kmh=None),
+        ]
+        trips, _ = derive.segment_trips(rows)
+        self.assertEqual(len(trips), 1)
+        self.assertEqual(trips[0]["started_at"], 1080)
+        self.assertEqual(trips[0]["soc_start"], 88)
+
+    def test_a_one_km_hop_between_two_parked_samples_is_a_trip(self):
+        # issue #54 (28 Dec): 17:58:51 15 341 km -> 18:14:52 15 342 km, 16 minutes
+        # apart, shift P the whole time. The odometer-change anchor is too old to
+        # be car-like; the previous sample is the start (1 km in 16 min).
+        rows = [
+            dict(parked(0, odo=15340.0, soc=46), shift=None, speed_kmh=None),
+            dict(parked(3000, odo=15341.0, soc=46), shift=None, speed_kmh=None),
+            dict(parked(3960, odo=15341.0, soc=45), shift=None, speed_kmh=None),
+            dict(parked(4920, odo=15342.0, soc=45), shift=None, speed_kmh=None),
+        ]
+        trips, _ = derive.segment_trips(rows)
+        self.assertEqual(len(trips), 1)
+        self.assertEqual(trips[0]["started_at"], 3960)
+        self.assertEqual(trips[0]["distance_km"], 1.0)
+
     def test_an_impossibly_fast_odometer_jump_is_not_anchored(self):
         # 1 049 km in 49 minutes is no car: the trip starts at the sample that
         # first reports the new odometer, not at the reading before it.
