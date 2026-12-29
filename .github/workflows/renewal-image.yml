@@ -33,6 +33,22 @@ jobs:
           version=$(python3 -c "import re; print(re.search(r'^version:\s*\"([^\"]+)\"', open('xpeng_renew/config.yaml', encoding='utf-8').read(), re.M).group(1))")
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
+      - name: Check the changelog names this version
+        run: |
+          python3 - "${{ steps.app.outputs.version }}" <<'PY'
+          import pathlib, re, sys
+          version = sys.argv[1]
+          text = pathlib.Path("xpeng_renew/CHANGELOG.md").read_text(encoding="utf-8")
+          headings = re.findall(r"^##\s+(\S+)", text, re.M)
+          if not headings or headings[0] != version:
+              raise SystemExit(
+                  f"xpeng_renew/CHANGELOG.md: top entry {headings[:1]} does not match the config version {version}"
+              )
+          if f"# {version}" not in text:
+              raise SystemExit("heading must be plain `## <version>` for Home Assistant")
+          print(f"changelog has {version}")
+          PY
+
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
 

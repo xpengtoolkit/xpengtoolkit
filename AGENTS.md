@@ -35,6 +35,13 @@ in [`.cursor/rules/publish-identity.mdc`](.cursor/rules/publish-identity.mdc).
   `xpeng_renew/**` rebuilds its GHCR image automatically (`Renewal image` workflow), and
   both app slots install that published image (`image:` + `version`, no local build) -
   bump the version in the same push so the tag the Supervisor pulls exists.
+  The same push adds a `## <version>` entry at the top of `xpeng_renew/CHANGELOG.md`
+  (and its identical copy `xpeng_renew_2/CHANGELOG.md`): Home Assistant serves that
+  file from `/store/addons/<slug>/changelog` and hides the Changelog link when it is
+  missing. The heading is plain (`## 0.1.29`), never `## [0.1.29]` - the frontend
+  cuts the file at the literal `# <version>` text. The solver app in
+  `xpengtoolkit/slider-solver` follows the same rule with
+  `slider_solver/CHANGELOG.md`.
 
   **Attach the release ZIP to every release.** `hacs.json` sets `zip_release: true`
   and `filename: xpeng.zip`, so the Marketplace and HACS install the integration from

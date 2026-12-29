@@ -75,6 +75,26 @@ class SlotsTest(unittest.TestCase):
         self.assertRegex(first, r"^\d+\.\d+\.\d+$")
         self.assertEqual(first, second)
 
+    def test_both_slots_ship_the_changelog_home_assistant_shows(self):
+        """Home Assistant hides the Changelog link unless the app folder has a
+        CHANGELOG.md, and the frontend cuts the file at `# <version>`, so the top
+        `##` heading must be the plain config.yaml version (no brackets)."""
+        changelogs = {}
+        for label, directory, config in (
+            ("xpeng_renew", FIRST_DIR, self.first),
+            ("xpeng_renew_2", SECOND_DIR, self.second),
+        ):
+            path = directory / "CHANGELOG.md"
+            self.assertTrue(path.is_file(), f"{label} has no CHANGELOG.md")
+            text = _text(path)
+            version = _scalar(config, "version")
+            headings = re.findall(r"^##\s+(\S+)", text, re.M)
+            self.assertTrue(headings, f"{label}/CHANGELOG.md has no ## heading")
+            self.assertEqual(headings[0], version, f"{label}: changelog top entry")
+            self.assertIn(f"# {version}", text)
+            changelogs[label] = text
+        self.assertEqual(changelogs["xpeng_renew"], changelogs["xpeng_renew_2"])
+
     def test_port_and_pair_dir_defaults_differ(self):
         first_port = re.search(r'"(\d+)/tcp":\s*(\d+)', self.first)
         second_port = re.search(r'"(\d+)/tcp":\s*(\d+)', self.second)
