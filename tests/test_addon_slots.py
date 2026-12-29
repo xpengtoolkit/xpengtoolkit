@@ -57,14 +57,16 @@ class SlotsTest(unittest.TestCase):
         self.assertEqual(_scalar(self.second, "slug"), "xpeng_renew_2")
         self.assertNotEqual(_scalar(self.first, "name"), _scalar(self.second, "name"))
 
-    def test_the_second_slot_pulls_the_published_worker(self):
-        image = _scalar(self.second, "image")
-        self.assertEqual(image, "ghcr.io/xpengtoolkit/xpeng-renew")
-        # No tag: the Supervisor appends `version`, which is the tag the Renewal
-        # image workflow publishes. A tag here would pin one release forever.
-        self.assertNotIn(":", image.split("/")[-1])
-        # The first slot still builds its own image from its Dockerfile.
-        self.assertIsNone(_scalar(self.first, "image"))
+    def test_both_slots_pull_the_published_worker(self):
+        # Issue #63: both slots install the published image, not a local build -
+        # a locally built image ends up in every backup (~870 MiB per app).
+        for text in (self.first, self.second):
+            image = _scalar(text, "image")
+            self.assertEqual(image, "ghcr.io/xpengtoolkit/xpeng-renew")
+            # No tag: the Supervisor appends `version`, which is the tag the
+            # Renewal image workflow publishes. A tag here would pin one release.
+            self.assertNotIn(":", image.split("/")[-1])
+        self.assertEqual(_scalar(self.first, "image"), _scalar(self.second, "image"))
 
     def test_versions_match_so_the_pulled_image_exists(self):
         first = _scalar(self.first, "version")

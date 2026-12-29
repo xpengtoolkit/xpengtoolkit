@@ -32,7 +32,9 @@ in [`.cursor/rules/publish-identity.mdc`](.cursor/rules/publish-identity.mdc).
   form has been the convention since 0.6.25 — then
   `gh release create 0.6.x --title "<the commit title>" --notes-file <file>`. The
   companion app is versioned separately in `xpeng_renew/config.yaml`; a push touching
-  `xpeng_renew/**` rebuilds its GHCR image automatically (`Renewal image` workflow).
+  `xpeng_renew/**` rebuilds its GHCR image automatically (`Renewal image` workflow), and
+  both app slots install that published image (`image:` + `version`, no local build) -
+  bump the version in the same push so the tag the Supervisor pulls exists.
 
   **Attach the release ZIP to every release.** `hacs.json` sets `zip_release: true`
   and `filename: xpeng.zip`, so the Marketplace and HACS install the integration from

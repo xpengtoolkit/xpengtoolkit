@@ -1,5 +1,5 @@
 name: XPENG credential renewal
-version: "0.1.26"
+version: "0.1.27"
 slug: xpeng_renew
 description: >-
   Renews XPENG credentials unattended. Solves the login slider through the solver
@@ -9,6 +9,12 @@ description: >-
   When it creates the entry it also sets the integration's command permissions from the
   `command_mode` option below - Safe Plus by default, so nothing can unlock the car.
 url: https://github.com/xpengtoolkit/xpengtoolkit
+# Pull the published multi-arch image instead of building the Dockerfile here: the
+# Supervisor installs the image tagged with `version` (the Renewal image workflow
+# publishes it on every push to this directory), so an app backup no longer carries
+# the ~870 MiB Playwright image (issue #63). No tag after the name - a tag would pin
+# one release forever. The Dockerfile stays for that workflow to build.
+image: ghcr.io/xpengtoolkit/xpeng-renew
 arch:
   - amd64
   - aarch64

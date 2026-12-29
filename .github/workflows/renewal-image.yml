@@ -1,8 +1,10 @@
 name: Renewal image
 
-# Publishes the credential-renewal companion app to GHCR, for the standalone
-# Docker route (Container/Core installs, Portainer, compose). The app store
-# builds the same Dockerfile on an HAOS host; this is the prebuilt copy.
+# Publishes the credential-renewal companion app to GHCR. This is the image the
+# app installs from (xpeng_renew/config.yaml's `image:`, tagged with `version`) -
+# Home Assistant no longer builds the Dockerfile on the host, so an app backup
+# carries no image (issue #63) - and it is also the standalone Docker route
+# (Container/Core installs, Portainer, compose).
 #
 # The tag comes from xpeng_renew/config.yaml, the version the Supervisor puts in
 # the app store, so the image and the app always name the same build. The solver

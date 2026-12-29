@@ -26,7 +26,8 @@ is swapped, exactly as the Repairs card does.
 
 ## 1. Install the two apps
 
-Both are needed, and both are ordinary apps:
+Both are needed, and both are ordinary apps, installed from their published GHCR
+images (no image is built on this host, so a backup carries no image):
 
 * **XPENG slider solver** — `xpengtoolkit/slider-solver`, solves the login captcha.
 * **XPENG credential renewal** — this repository. Settings -> Apps -> Install app
