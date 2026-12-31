@@ -564,10 +564,7 @@ def _preset_options() -> list[dict[str, str]]:
         PRESET_SAFE_PLUS: (
             "Safe Plus - safe, plus charging and the V2L outlet (default)"
         ),
-        PRESET_FULL: (
-            "Full access - every group except Power on (remote start); "
-            "use Custom to enable that"
-        ),
+        PRESET_FULL: "Full access - everything, including unlocking",
     }
     options = [
         {"value": preset, "label": labels[preset]} for preset in SELECTABLE_PRESETS

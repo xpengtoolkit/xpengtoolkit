@@ -218,7 +218,6 @@
           "charging": "Charging",
           "securing": "Securing actions",
           "access": "Access actions",
-          "ignition": "Power on (remote start)",
           "power": "Accessory power",
           "firmware": "Firmware and OTA",
           "advanced": "Advanced and raw commands"
@@ -230,7 +229,6 @@
           "charging": "Start and stop charging, charge limit, and both charge port doors.",
           "securing": "Lock, close windows, close the trunk, arm X-Guard. These only ever reduce access to the car, so they cannot compromise it.",
           "access": "Unlock, open the trunk, open or vent the windows, disarm X-Guard. This is the group that hands the car over.",
-          "ignition": "Unlocks the car and powers it on remotely, ready to drive for about two minutes. This is the app's Power on / Allumage button. The command is the official handler's unlockAndStart (service 9, cmd_type 6); it is not physically verified yet, and it is off in every preset and must be enabled explicitly.",
           "power": "The V2L outlet in the trunk and its auto-off timer.",
           "firmware": "Trigger, cancel and enable automatic OTA upgrades, and send upgrade feedback.",
           "advanced": "send_raw_mqtt plus X-Combo scenes. Raw commands can express any other group, including unlock, and scenes are opaque server-side programs - keep these at Full access unless you know why."
@@ -584,9 +582,6 @@
       },
       "wake_vehicle": {
         "name": "Wake vehicle"
-      },
-      "power_on": {
-        "name": "Power on"
       },
       "query_xguard": {
         "name": "Query X-Guard"

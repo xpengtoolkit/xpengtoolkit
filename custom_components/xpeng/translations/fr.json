@@ -218,7 +218,6 @@
           "charging": "Recharge",
           "securing": "Actions de sécurisation",
           "access": "Actions d'accès",
-          "ignition": "Allumage (démarrage à distance)",
           "power": "Alimentation des accessoires",
           "firmware": "Micrologiciel et OTA",
           "advanced": "Commandes avancées et brutes"
@@ -230,7 +229,6 @@
           "charging": "Démarrer et arrêter la charge, limite de charge, et les deux trappes de recharge.",
           "securing": "Verrouiller, fermer les vitres, fermer le coffre, armer X-Guard. Ces commandes ne font que réduire l'accès à la voiture, elles ne peuvent donc pas la compromettre.",
           "access": "Déverrouiller, ouvrir le coffre, ouvrir ou entrouvrir les vitres, désarmer X-Guard. C'est le groupe qui remet la voiture entre d'autres mains.",
-          "ignition": "Déverrouille la voiture et la met sous tension à distance, prête à conduire pendant environ deux minutes. C'est le bouton Allumage de l'application. La commande est celle du gestionnaire officiel unlockAndStart (service 9, cmd_type 6) ; elle n'a pas encore été vérifiée physiquement et reste désactivée dans tous les préréglages jusqu'à son activation explicite.",
           "power": "La prise V2L dans le coffre et sa minuterie d'arrêt automatique.",
           "firmware": "Déclencher, annuler et activer les mises à jour OTA automatiques, et envoyer un retour sur la mise à jour.",
           "advanced": "send_raw_mqtt ainsi que les scènes X-Combo. Les commandes brutes peuvent exprimer n'importe quel autre groupe, y compris le déverrouillage, et les scènes sont des programmes opaques côté serveur — gardez-les en Full access sauf si vous savez pourquoi."
@@ -584,9 +582,6 @@
       },
       "wake_vehicle": {
         "name": "Réveiller le véhicule"
-      },
-      "power_on": {
-        "name": "Allumage"
       },
       "query_xguard": {
         "name": "Interroger X-Guard"

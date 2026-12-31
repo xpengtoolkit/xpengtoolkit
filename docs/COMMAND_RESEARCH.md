@@ -119,11 +119,13 @@ All simple rows use message type 2. Values describe the app handler and do not e
 | updateIntelligentChargeSchedule | compound |  |  |
 | wakeUpXPU | compound |  |  |
 
-`unlockAndStart` (the app's Digital Key **Power on** / *Allumage* button) is now exposed as
-the opt-in **Power on** button in its own `ignition` capability group (issue #66): service 9,
-`cmd_type=6`, `cmd_value` omitted as in the handler. It unlocks the car and starts it for
-about two minutes; the command is not physically verified yet, so the group is disabled in
-every preset and for entries without an explicit setting.
+`unlockAndStart` — the app's Digital Key **Power on** / *Allumage* button — is service 9
+`cmd_type` 6, but **not with an empty value**. The earlier app analysis recorded a
+`{hex_token}` `cmd_value` made by the phone's TEE-signed BLE key
+(`BleDataProcessCompat.createRemoteStartData`). A bare `{"cmd_type": 6}` sent on
+2027-01-01 changed nothing on the car. This integration holds no digital-key token to
+mint, so the action stays unexposed (issue #66). `REMOTE_START_4G` is in the vehicle's
+entitlement list, so a server-side path may exist, but no frame for it has been captured.
 
 ## Capability and visibility rules
 

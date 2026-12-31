@@ -26,7 +26,7 @@ changes it later, and *Custom* there opens the per-group matrix.
 | **Read only** | queries | Watching the car. Nothing actuates it. |
 | **Safe** | + comfort, lights, securing | Comfort and locking, but the car cannot be opened or charged remotely. |
 | **Safe Plus** *(default for a new entry)* | + charging, power | Watching, pre-conditioning and charging - the common case - with unlocking, the trunk and windows, OTA and raw commands left off. |
-| **Full access** | every group except Power on (remote start) | What the integration did before this option existed, including unlocking. Power on is never implied by a preset; enable it through Custom. |
+| **Full access** | everything | What the integration did before this option existed, including unlocking. |
 
 ## Capability groups
 
@@ -38,7 +38,6 @@ changes it later, and *Custom* there opens the per-group matrix.
 | **Charging** | `close_charge_port`, `open_charge_port`, `set_charge_current`, `set_charge_limit`, `start_battery_preheating`, `start_charge`, `stop_battery_preheating`, `stop_charge` | Charging switch, charge-limit and AC charge-current numbers, charge-port cover. Motorized actions require model support and the owner option. Paired charge/port buttons are legacy-only. |
 | **Securing actions** | `close_trunk`, `close_windows`, `lock`, `sentinel_on` | Door lock (locking), trunk/window covers (closing), X-Guard (arming), sentinel-sensitivity number; corresponding legacy buttons when enabled. Window close uses service 12 and waits for acknowledgement. |
 | **Access actions** | `open_trunk`, `open_windows`, `sentinel_off`, `unlock`, `vent_windows` | Door lock (unlocking), trunk/window covers (opening or ventilation), X-Guard (disarming); corresponding legacy buttons when enabled. Window opening means ventilation, not full opening. |
-| **Power on (remote start)** | none | Power on (button). The app's Digital Key button (French Allumage); the official handler calls it unlockAndStart, service 9 cmd_type 6. It unlocks the car and starts it, ready to drive for about two minutes. Opt-in: disabled in every preset and for entries without an explicit setting, and the command has not yet been physically verified (issue #66). |
 | **Accessory power** | `trunk_power_off`, `trunk_power_on` | Trunk power - the V2L outlet (switch); Trunk power timer (number) |
 | **Firmware and OTA** | `auto_upgrade_off`, `auto_upgrade_on`, `cancel_ota`, `ota_feedback`, `trigger_ota` | OTA auto-upgrade (switch) |
 | **Advanced and raw commands** | `execute_scene`, `send_raw_mqtt`, `toggle_scene` | none - these are services only |
@@ -135,9 +134,6 @@ set of car keys.
 * An entry with **no stored policy resolves to Full access**. That is deliberate: an
   install that predates this option must not silently lose a capability its automations
   rely on.
-* **Power on (remote start) is the one exception.** It is off in every preset and for an
-  entry with no stored setting for it; it must be enabled explicitly through Custom. It
-  unlocks and starts the car, and the command is not physically verified yet.
 * **Safe Plus** is the default only for a **new** entry (and for the renewal app
   creating one).
 * A stored idea of the mode is never trusted on its own - the group values are

@@ -218,7 +218,6 @@
           "charging": "Lading",
           "securing": "Sikrende handlinger",
           "access": "Tilgangshandlinger",
-          "ignition": "Slå på (fjernstart)",
           "power": "Strømuttak",
           "firmware": "Fastvare og OTA",
           "advanced": "Avanserte og rå kommandoer"
@@ -230,7 +229,6 @@
           "charging": "Start og stopp lading, ladegrense og begge ladeportdørene.",
           "securing": "Lås, lukk vinduer, lukk bagasjerommet, aktiver X-Guard. Disse reduserer bare tilgangen til bilen, så de kan ikke kompromittere den.",
           "access": "Lås opp, åpne bagasjerommet, åpne eller luft vinduer, deaktiver X-Guard. Dette er gruppen som overlater bilen.",
-          "ignition": "Låser opp bilen og slår den på eksternt, klar til å kjøre i omtrent to minutter. Dette er appens Slå på / Allumage-knapp. Kommandoen er den offisielle handlerens unlockAndStart (tjeneste 9, cmd_type 6); den er ikke fysisk verifisert ennå og er av i alle forhåndsinnstillinger til den velges.",
           "power": "V2L-uttaket i bagasjerommet og tidsuret for automatisk avslåing.",
           "firmware": "Utløs, avbryt og aktiver automatiske OTA-oppgraderinger, og send oppgraderingstilbakemelding.",
           "advanced": "send_raw_mqtt pluss X-Combo-scener. Råkommandoer kan uttrykke hvilken som helst annen gruppe, inkludert opplåsing, og scener er ugjennomsiktige programmer på serversiden – hold disse på Full access med mindre du vet hvorfor."
@@ -584,9 +582,6 @@
       },
       "wake_vehicle": {
         "name": "Vekk kjøretøyet"
-      },
-      "power_on": {
-        "name": "Slå på"
       },
       "query_xguard": {
         "name": "Spør X-Guard"

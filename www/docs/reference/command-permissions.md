@@ -34,13 +34,11 @@ screen opens the per-group matrix.
 | **Read only** | queries | Watching the car. Nothing actuates it. |
 | **Safe** | + comfort, lights, securing | Comfort and locking, but the car cannot be opened or charged remotely. |
 | **Safe Plus** *(default for a new entry)* | + charging, power | Watching, pre-conditioning and charging - the common case - with unlocking, the trunk and windows, OTA and raw commands left off. |
-| **Full access** | every group except Power on (remote start) | What the integration did before this option existed, including unlocking. Power on is never implied by a preset; enable it through Custom. |
+| **Full access** | everything | What the integration did before this option existed, including unlocking. |
 
 An entry with **no stored policy at all resolves to Full access**, so an install that
 predates the option keeps behaving exactly as it did; **Safe Plus** is only what a
-*new* entry starts at. The one exception is **Power on (remote start)**: it is off in
-every preset and for entries without an explicit setting, and must be enabled through
-Custom. See [Upgrading](#upgrading).
+*new* entry starts at. See [Upgrading](#upgrading).
 
 ## Capability groups
 
@@ -52,7 +50,6 @@ Custom. See [Upgrading](#upgrading).
 | **Charging** | `close_charge_port`, `open_charge_port`, `set_charge_current`, `set_charge_limit`, `start_charge`, `stop_charge` | Charging switch, charge-limit and AC charge-current numbers, charge-port cover. Motorized actions require model support and the owner option. Paired charge/port buttons are legacy-only. |
 | **Securing actions** | `close_trunk`, `close_windows`, `lock`, `sentinel_on` | Door lock (locking), trunk/window covers (closing), X-Guard (arming), sentinel-sensitivity number; corresponding legacy buttons when enabled. Window close uses service 12 and waits for acknowledgement. |
 | **Access actions** | `open_trunk`, `open_windows`, `sentinel_off`, `unlock`, `vent_windows` | Door lock (unlocking), trunk/window covers (opening or ventilation), X-Guard (disarming); corresponding legacy buttons when enabled. Window opening means ventilation, not full opening. |
-| **Power on (remote start)** | none | `button.*_power_on`. The app's Digital Key button (French Allumage); the official handler calls it unlockAndStart, service 9 cmd_type 6. Unlocks the car and starts it, ready to drive for about two minutes. Opt-in: disabled in every preset and for entries without an explicit setting; the command is not yet physically verified (issue #66). |
 | **Accessory power** | `trunk_power_off`, `trunk_power_on` | `switch.*_trunk_power`, `number.*_trunk_power_timer` |
 | **Firmware and OTA** | `auto_upgrade_off`, `auto_upgrade_on`, `cancel_ota`, `ota_feedback`, `trigger_ota` | `switch.*_ota_auto_upgrade` |
 | **Advanced and raw commands** | `execute_scene`, `send_raw_mqtt`, `toggle_scene` | none — services only |

@@ -218,7 +218,6 @@
           "charging": "Laden",
           "securing": "Beveiligen",
           "access": "Toegang",
-          "ignition": "Inschakelen (op afstand starten)",
           "power": "Accessoirevoeding",
           "firmware": "Firmware en OTA",
           "advanced": "Geavanceerde en ruwe commando's"
@@ -230,7 +229,6 @@
           "charging": "Laden starten en stoppen, laadlimiet en beide deurtjes van de laadpoort.",
           "securing": "Vergrendelen, ramen sluiten, kofferbak sluiten, X-Guard activeren. Deze verminderen alleen de toegang tot de auto, dus ze kunnen de auto niet in gevaar brengen.",
           "access": "Ontgrendelen, kofferbak openen, ramen openen of op een kier zetten, X-Guard deactiveren. Dit is de groep die de auto overdraagt.",
-          "ignition": "Ontgrendelt de auto en schakelt hem op afstand in, ongeveer twee minuten klaar om te rijden. Dit is de knop Inschakelen / Allumage in de app. De opdracht is die van de officiële handler unlockAndStart (service 9, cmd_type 6); hij is nog niet fysiek geverifieerd en staat in elke preset uit tot hij uitdrukkelijk wordt gekozen.",
           "power": "Het V2L-stopcontact in de kofferbak en de automatische uitschakeltimer.",
           "firmware": "Automatische OTA-upgrades starten, annuleren en inschakelen, en upgradefeedback versturen.",
           "advanced": "send_raw_mqtt plus X-Combo-scènes. Ruwe commando's kunnen elke andere groep uitdrukken, inclusief ontgrendelen, en scènes zijn ondoorzichtige serverprogramma's - houd deze op Full access tenzij je weet waarom."
@@ -584,9 +582,6 @@
       },
       "wake_vehicle": {
         "name": "Voertuig wekken"
-      },
-      "power_on": {
-        "name": "Inschakelen"
       },
       "query_xguard": {
         "name": "X-Guard opvragen"

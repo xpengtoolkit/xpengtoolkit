@@ -49,13 +49,6 @@ GROUP_LIGHTS = "lights"
 GROUP_CHARGING = "charging"
 GROUP_SECURING = "securing"
 GROUP_ACCESS = "access"
-#: The app's Digital Key "Power on" / "Allumage" button: unlocks the car and
-#: starts it, ready to drive for about two minutes. Its own group because it
-#: hands the car over *and* powers it on, and its command (the official
-#: handler's unlockAndStart, service 9 cmd_type 6) is not yet physically
-#: verified (issue #66). It is opt-in: no preset includes it, and an entry
-#: without an explicit setting does not get it.
-GROUP_IGNITION = "ignition"
 GROUP_POWER = "power"
 GROUP_FIRMWARE = "firmware"
 GROUP_ADVANCED = "advanced"
@@ -68,7 +61,6 @@ ALL_GROUPS: tuple[str, ...] = (
     GROUP_CHARGING,
     GROUP_SECURING,
     GROUP_ACCESS,
-    GROUP_IGNITION,
     GROUP_POWER,
     GROUP_FIRMWARE,
     GROUP_ADVANCED,
@@ -84,7 +76,6 @@ GROUP_LABELS: Mapping[str, str] = {
     GROUP_CHARGING: "Charging",
     GROUP_SECURING: "Securing actions",
     GROUP_ACCESS: "Access actions",
-    GROUP_IGNITION: "Power on (remote start)",
     GROUP_POWER: "Accessory power",
     GROUP_FIRMWARE: "Firmware and OTA",
     GROUP_ADVANCED: "Advanced and raw commands",
@@ -145,12 +136,9 @@ def _preset(*full_groups: str) -> dict[str, str]:
 #:   a **new** entry starts at (``const.DEFAULT_COMMAND_MODE``), because it is
 #:   what most installs are actually for - watching the car and charging it -
 #:   while leaving unlocking, the trunk, OTA and raw commands switched off.
-#: * ``full`` is every group **except Power on (remote start)**. It is *not*
-#:   the default for a new entry, but it is what an entry with no stored policy
-#:   resolves to, which is what keeps an upgrade from silently removing
-#:   capability from an existing install. Power on unlocks and starts the car
-#:   and its command is not physically verified yet, so it is never implied by
-#:   a preset: turn it on explicitly through Custom (issue #66).
+#: * ``full`` is everything. It is *not* the default for a new entry, but it is
+#:   what an entry with no stored policy resolves to, which is what keeps an
+#:   upgrade from silently removing capability from an existing install.
 PRESETS: Mapping[str, Mapping[str, str]] = {
     PRESET_READ_ONLY: _preset(GROUP_QUERIES),
     PRESET_SAFE: _preset(GROUP_QUERIES, GROUP_COMFORT, GROUP_LIGHTS, GROUP_SECURING),
@@ -162,9 +150,7 @@ PRESETS: Mapping[str, Mapping[str, str]] = {
         GROUP_SECURING,
         GROUP_POWER,
     ),
-    PRESET_FULL: _preset(
-        *(group for group in ALL_GROUPS if group != GROUP_IGNITION)
-    ),
+    PRESET_FULL: _preset(*ALL_GROUPS),
 }
 
 
@@ -188,22 +174,12 @@ def normalize_groups(raw: Mapping[str, Any] | None) -> dict[str, str]:
     capability. Unknown permission strings are treated the same way, because
     the failure mode of guessing "disabled" is a car that mysteriously will not
     charge.
-
-    The one deliberate exception is :data:`GROUP_IGNITION` (Power on / remote
-    start, issue #66): absent, empty or unknown values leave it DISABLED. It
-    unlocks and starts the car, its command is not yet physically verified,
-    and it must be opted into explicitly - an upgrade must not hand it to an
-    existing install.
     """
     raw = raw or {}
     groups: dict[str, str] = {}
     for group in ALL_GROUPS:
-        if group == GROUP_IGNITION:
-            value = raw.get(group)
-            groups[group] = value if value in ALL_PERMISSIONS else PERM_DISABLED
-        else:
-            value = raw.get(group, PERM_FULL)
-            groups[group] = value if value in ALL_PERMISSIONS else PERM_FULL
+        value = raw.get(group, PERM_FULL)
+        groups[group] = value if value in ALL_PERMISSIONS else PERM_FULL
     return groups
 
 
@@ -364,8 +340,6 @@ class CommandPolicy:
         return preset_for(self.groups)
 
     def permission(self, group: str) -> str:
-        if group == GROUP_IGNITION:
-            return self.groups.get(group, PERM_DISABLED)
         return self.groups.get(group, PERM_FULL)
 
     def allows(self, group: str) -> bool:

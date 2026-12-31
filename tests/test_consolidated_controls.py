@@ -663,56 +663,6 @@ class LegacyAndOptionsTests(unittest.IsolatedAsyncioTestCase):
             },
         )
 
-    async def test_power_on_button_is_opt_in_and_sends_unlock_and_start(self):
-        module(
-            "homeassistant.components.button", ButtonEntity=type("ButtonEntity", (), {})
-        )
-        sys.modules["custom_components.xpeng.const"].COMMAND_NOT_SENT_MESSAGE = (
-            "not sent"
-        )
-        buttons = load("custom_components.xpeng.button", "button.py")
-        send = Mock(return_value=True)
-        c = coordinator(
-            p=policy.CommandPolicy.from_options({"ignition": policy.PERM_FULL})
-        )
-        h = SimpleNamespace(
-            data={
-                "xpeng": {
-                    "entry": {
-                        "coordinator": c,
-                        "mqtt_client": SimpleNamespace(send_command=send),
-                        "command_policy": c.command_policy,
-                    }
-                }
-            }
-        )
-        entities = []
-        await buttons.async_setup_entry(h, entry(False), entities.extend)
-        by_key = {e._attr_translation_key: e for e in entities}
-        self.assertIn("power_on", by_key)
-        await by_key["power_on"].async_press()
-        # The app's Digital Key Power on / Allumage: official handler
-        # unlockAndStart, service 9 cmd_type 6, no cmd_value.
-        send.assert_called_with(VIN, 9, {"cmd_type": 6}, 2)
-
-        default = coordinator()
-        omitted = []
-        h_default = SimpleNamespace(
-            data={
-                "xpeng": {
-                    "entry": {
-                        "coordinator": default,
-                        "mqtt_client": SimpleNamespace(send_command=send),
-                        "command_policy": default.command_policy,
-                    }
-                }
-            }
-        )
-        await buttons.async_setup_entry(h_default, entry(False), omitted.extend)
-        self.assertNotIn(
-            "power_on", {e._attr_translation_key for e in omitted}
-        )
-
     async def test_legacy_services_cannot_send_charge_port_payload_for_windows(self):
         tree = ast.parse((PKG / "services.py").read_text())
         nodes = [
