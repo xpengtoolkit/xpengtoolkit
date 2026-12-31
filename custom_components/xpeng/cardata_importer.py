@@ -32,8 +32,8 @@ import shutil
 import threading
 import time
 import zipfile
-from datetime import date, datetime, time as dt_time, timedelta, timezone
-from typing import Any
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Mapping
 
 from . import (
     cardata_analytics,
@@ -57,10 +57,6 @@ EVCONDUIT_INTERVAL_SECONDS = 6 * 3600
 #: Meta keys in the store.
 _WATERMARK_KEY = "evconduit_watermark"
 _SEEN_KEY = "evconduit_seen"
-
-#: Two export sessions that start within this of each other are the same event
-#: seen in two overlapping rolling-window exports.
-DUPLICATE_WINDOW_SECONDS = 120
 
 #: A charge below this is a plug-in blip, not a session. The same floor the live
 #: pipeline uses; on the measured November ZIP it drops 11 of 54 "sessions".
@@ -254,15 +250,51 @@ def _before_live(row: dict[str, Any], live_since: int | None) -> bool:
     return int(row["ended_at"]) <= int(live_since)
 
 
-def _remove_near(
-    conn, table: str, vin: str, started_at: int, tolerance: int = DUPLICATE_WINDOW_SECONDS
-) -> None:
-    """Drop an export row that describes the same event within *tolerance*."""
-    conn.execute(
-        f"DELETE FROM {table} WHERE vin = ? AND origin = 'export' "
-        f"AND ABS(started_at - ?) <= ?",
-        (vin, int(started_at), int(tolerance)),
+def _contains(outer: Mapping[str, Any], inner: Mapping[str, Any]) -> bool:
+    """Whether *outer* covers every second of the event *inner* describes."""
+    return (
+        int(outer["started_at"]) <= int(inner["started_at"])
+        and int(outer["ended_at"]) >= int(inner["ended_at"])
     )
+
+
+def _export_choice(
+    conn, table: str, vin: str, row: Mapping[str, Any]
+) -> tuple[str, list[dict[str, Any]]]:
+    """What to do with one parsed export row (issues #70 and #72).
+
+    For one car, two sessions in the same table whose intervals overlap are the
+    same event seen in two exports (drives cannot overlap one another, nor can
+    charges). The fuller record wins, whatever the import order:
+
+    * no overlapping export row -> ``("insert", [])``;
+    * the new row covers every existing one (the same interval included) ->
+      ``("replace", existing)``;
+    * an existing row covers the new one (a contained prefix or suffix) ->
+      ``("skip", [])``; the full row is kept;
+    * intervals overlap without either containing the other -> ``("conflict",
+      existing)``; nothing is deleted, and the caller reports the conflict.
+
+    The old rule matched by start instant within 120 s and deleted whatever was
+    there, so a shorter export imported last could replace a complete session.
+    """
+    existing = [
+        dict(found)
+        for found in conn.execute(
+            f"SELECT * FROM {table} WHERE vin = ? AND origin = 'export' "
+            "AND started_at < ? AND ended_at > ? ORDER BY started_at, ended_at",
+            (vin, int(row["ended_at"]), int(row["started_at"])),
+        ).fetchall()
+    ]
+    if not existing:
+        return "insert", []
+    if all(_contains(row, old) for old in existing):
+        return "replace", existing
+    if any(_contains(old, row) for old in existing) and not any(
+        _contains(row, old) for old in existing
+    ):
+        return "skip", []
+    return "conflict", existing
 
 
 def _rebuild_daily(
@@ -331,7 +363,9 @@ def import_zip(
     with cardata_store.opened(store_path) as conn:
         if live_since is None:
             live_since = cardata_store.oldest_sample(conn, vin)
+        conflicts = 0
         trip_rows: list[dict[str, Any]] = []
+        replaced_trips: list[str] = []
         skipped = 0
         for trip in trips:
             row = trip_row(trip, vin)
@@ -340,10 +374,20 @@ def import_zip(
             elif not _before_live(row, live_since):
                 skipped += 1
             else:
-                _remove_near(conn, "trips", vin, row["started_at"])
-                trip_rows.append(row)
+                action, existing = _export_choice(conn, "trips", vin, row)
+                if action == "insert":
+                    trip_rows.append(row)
+                elif action == "replace":
+                    replaced_trips.extend(old["id"] for old in existing)
+                    trip_rows.append(row)
+                elif action == "conflict":
+                    conflicts += 1
+                    skipped += 1
+                else:  # an existing row contains this shorter one
+                    skipped += 1
 
         charge_rows: list[dict[str, Any]] = []
+        replaced_charges: list[str] = []
         curves: dict[str, list[dict[str, Any]]] = {}
         for charge in charges:
             row = charge_row(charge, vin)
@@ -355,19 +399,52 @@ def import_zip(
                 # A measured charge imported after a live session is better
                 # than the app's lagging state of charge, so it supersedes the
                 # live row instead of being skipped at the live boundary.
-                _remove_near(conn, "charges", vin, row["started_at"])
+                action, existing = _export_choice(conn, "charges", vin, row)
+                if action in ("skip", "conflict"):
+                    if action == "conflict":
+                        conflicts += 1
+                    skipped += 1
+                    continue
+                if action == "replace":
+                    # Issue #70: a manual price on the row being replaced (a
+                    # saved zero included) moves with the session. Two different
+                    # manual prices are a conflict, not a silent pick.
+                    manual = {
+                        (old["cost"], old["currency"])
+                        for old in existing
+                        if old["cost"] is not None
+                    }
+                    if len(manual) > 1:
+                        conflicts += 1
+                        skipped += 1
+                        continue
+                    if manual:
+                        row["cost"], row["currency"] = next(iter(manual))
+                    replaced_charges.extend(old["id"] for old in existing)
                 charge_rows.append(row)
                 curves[row["id"]] = charge_curve(charge, row)
 
+        if replaced_trips:
+            cardata_store.delete_export_trips(conn, vin, replaced_trips)
+        if replaced_charges:
+            cardata_store.delete_export_charges(conn, vin, replaced_charges)
         cardata_store.upsert_export_trips(conn, trip_rows)
         cardata_store.upsert_export_charges(conn, charge_rows, curves)
-        superseded = cardata_store.delete_superseded_live_charges(
+        superseded, live_conflicts = cardata_store.supersede_live_charges(
             conn, vin, charge_rows
         )
+        conflicts += live_conflicts
         if superseded:
             _LOGGER.info(
                 "XPENG cardata: %s measured export charge(s) replaced live estimates",
                 superseded,
+            )
+        if conflicts:
+            _LOGGER.warning(
+                "XPENG cardata: %s import kept the existing rows on %s overlapping "
+                "conflict(s)",
+                filename,
+                conflicts,
             )
         # Release the write transaction before the archive pass: that pass
         # streams a 500 MB CSV and must not hold the recorder's writer out.
@@ -405,7 +482,10 @@ def import_zip(
             first = min(row["started_at"] for row in trip_rows + charge_rows)
             last = max(row["ended_at"] for row in trip_rows + charge_rows)
             _rebuild_daily(conn, vin, tz, first, last)
-        result.update(trips=len(trip_rows), charges=len(charge_rows), skipped=skipped)
+        result.update(
+            trips=len(trip_rows), charges=len(charge_rows), skipped=skipped,
+            conflicts=conflicts,
+        )
         result["seconds"] = round(time.time() - started, 2)
         cardata_store.record_import(
             conn, filename=filename, imported_at=int(time.time()),
@@ -574,25 +654,10 @@ class CardataImporter:
 
             for item in cardata_evconduit.choose(items):
                 if item.id in seen:
+                    # Only an item whose import succeeded is put in `seen`, so
+                    # this is an exact repeat, not a coverage guess (issue #71).
                     result["skipped"] += 1
                     continue
-                end_epoch = cardata_evconduit.data_to_epoch(item)
-                if end_epoch is not None:
-                    when = datetime.fromtimestamp(end_epoch, tz=self.tz).date()
-                    try:
-                        with cardata_store.opened(self.store_path) as conn:
-                            # A mostly-covered window still has to be imported
-                            # when its own last day is missing: a new daily
-                            # export exists to add exactly that day.
-                            covered = self._window_covered(
-                                conn, when
-                            ) and self._archive_day_present(conn, when)
-                    except Exception:  # noqa: BLE001 - fall through and import
-                        covered = False
-                    if covered:
-                        seen.add(item.id)
-                        result["skipped"] += 1
-                        continue
 
                 target = os.path.join(
                     self.directory, f".evconduit-{item.id}.part"
@@ -617,9 +682,17 @@ class CardataImporter:
                     continue
 
                 # The normal import path moves the file and attaches GPS.
-                self._process(final)
-                seen.add(item.id)
-                result["downloaded"] += 1
+                # Issue #71: a failed import must not be marked seen; the next
+                # pull retries it rather than treating it as covered.
+                if self._process(final):
+                    seen.add(item.id)
+                    result["downloaded"] += 1
+                else:
+                    result["error"] = (
+                        result["error"]
+                        or self._last_error
+                        or f"import failed for {item.id}"
+                    )
 
             if not has_more or not cursor:
                 break
@@ -759,29 +832,28 @@ class CardataImporter:
             if item is not None and not self._stop.is_set():
                 self._process(item)
 
-    #: How far back a rolling export is assumed to reach. XPENG's manual window
-    #: is 30 days; one extra day absorbs a filename stamped after midnight.
-    COVERAGE_DAYS = 31
-
-    #: Distinct archived days that count as "this window is already here". A
-    #: real export covers ~30 days at 90%+ coverage, so 25 is comfortably above
-    #: a window that only overlaps an adjacent import at its edge.
-    COVERAGE_MIN_DAYS = 25
-
     def _queue_next(self) -> None:
-        """Queue the newest file whose window is not already covered."""
+        """Queue the newest file that is not an exact repeat of an imported one.
+
+        Issue #71: a filename-derived window (25 archived days in 31) used to
+        move a ZIP to `covered` without reading it, so a missing end day or a
+        hole in the archive could be skipped forever. Only the SHA-256 of a
+        file whose import succeeded before (`import_seen`) is a safe skip;
+        every other file is queued, and the import reconciles overlapping rows
+        (fuller session wins, a contained prefix does not replace it).
+        """
         pending = self._pending_files()
         if not pending:
             return
         try:
             with cardata_store.opened(self.store_path) as conn:
                 for path in pending:
-                    when = export_date(path, self.tz)
-                    if when is None or not self._window_covered(conn, when):
+                    digest = _digest(path)
+                    if not cardata_store.import_seen(conn, digest):
                         self._queue.put(path)
                         return
                     _LOGGER.info(
-                        "XPENG cardata: %s is already covered, skipping archive",
+                        "XPENG cardata: %s was already imported, skipping archive",
                         os.path.basename(path),
                     )
                     self._move(path, "covered")
@@ -790,33 +862,15 @@ class CardataImporter:
             if pending:
                 self._queue.put(pending[0])
 
-    def _archive_day_present(self, conn, when: date) -> bool:
-        start = int(
-            datetime.combine(when, dt_time.min, tzinfo=self.tz).timestamp()
-        )
-        return (
-            cardata_store.archive_day_count(
-                conn, self.vin, start, start + 86400
-            ) > 0
-        )
-
-    def _window_covered(self, conn, when: date) -> bool:
-        end = int(
-            datetime(when.year, when.month, when.day, 23, 59, 59, tzinfo=self.tz)
-            .timestamp()
-        )
-        start = end - self.COVERAGE_DAYS * 86400
-        days = cardata_store.archive_day_count(conn, self.vin, start, end)
-        return days >= self.COVERAGE_MIN_DAYS
-
-    def _process(self, path: str) -> None:
+    def _process(self, path: str) -> bool:
+        """Import one file; True when it was recorded as a successful import."""
         if not os.path.isfile(path):
-            return
+            return False
         try:
             size = os.path.getsize(path)
             fresh = time.time() - os.path.getmtime(path) < PARTIAL_FILE_GRACE_SECONDS
         except OSError:
-            return
+            return False
         if size == 0 or not zipfile.is_zipfile(path):
             if fresh:
                 # A Drive copy still arriving. Leave it in place and try again
@@ -827,11 +881,11 @@ class CardataImporter:
                 )
                 # Do not rescan immediately: a Drive copy may take minutes, and
                 # a self-scheduled rescan would spin on the same partial file.
-                return
+                return False
             self._last_error = f"{os.path.basename(path)} is not a readable zip"
             self._move(path, "failed")
             self._scan_requested = True
-            return
+            return False
         self._status = STATUS_PARSING
         self._current = os.path.basename(path)
         try:
@@ -847,32 +901,34 @@ class CardataImporter:
                     # Leave it for the next scan; the session rows are committed
                     # and a retry only adds what is missing.
                     self._scan_requested = True
-                    return
+                    return False
                 if fresh and result.get("archive_error"):
                     self._scan_requested = True
-                    return
+                    return False
                 self._move(path, "failed")
                 self._scan_requested = True
-            else:
-                self._imported += 1
-                self._last_error = None
-                if result.get("duplicate_of"):
-                    _LOGGER.info(
-                        "XPENG cardata: %s was already imported, skipping",
-                        result["filename"],
-                    )
-                self._move(path, "imported")
-                self.attach_gps()
-                # Coverage changed (or the file was a duplicate): look again.
-                self._scan_requested = True
+                return False
+            self._imported += 1
+            self._last_error = None
+            if result.get("duplicate_of"):
+                _LOGGER.info(
+                    "XPENG cardata: %s was already imported, skipping",
+                    result["filename"],
+                )
+            self._move(path, "imported")
+            self.attach_gps()
+            # Coverage changed (or the file was a duplicate): look again.
+            self._scan_requested = True
             _LOGGER.info(
                 "XPENG cardata import %s: %s trips, %s charges, %s skipped",
                 result["filename"], result["trips"], result["charges"], result["skipped"],
             )
+            return True
         except Exception as err:  # noqa: BLE001 - the watcher must never die
             self._last_error = f"{type(err).__name__}: {err}"
             _LOGGER.warning("XPENG cardata import failed for %s: %s", path, err)
             self._move(path, "failed")
+            return False
         finally:
             self._status = STATUS_IDLE
             self._current = None

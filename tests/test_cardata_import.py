@@ -101,6 +101,7 @@ def export_zip(
     vin: str = VIN,
     power_seconds: int = 5400,
     operation_seconds: int = 1200,
+    operation_start_offset: int = 0,
     one_status_vin: str | None = None,
     comment: bytes | None = None,
 ) -> bytes:
@@ -125,7 +126,7 @@ def export_zip(
     writer = csv.writer(operation)
     writer.writerow(OPERATION_HEADER)
     for offset in range(0, operation_seconds, 5):
-        writer.writerow([START + 7200 + offset, vin, 50,
+        writer.writerow([START + 7200 + operation_start_offset + offset, vin, 50,
                          1000 + offset * 50 / 3600, 1, 1.5, -0.8, 30])
 
     status = io.StringIO()
@@ -359,6 +360,200 @@ class VinValidationTest(unittest.TestCase):
             self.assertEqual(len(trips), 1)
 
 
+class ReplacementTest(unittest.TestCase):
+    """Issues #70 and #72: a fuller session wins, and a manual price moves with it."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store_path = f"{self.tmp.name}/cardata.db"
+        self.directory = self.tmp.name
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _write(self, name: str, data: bytes) -> str:
+        path = os.path.join(self.directory, name)
+        with open(path, "wb") as handle:
+            handle.write(data)
+        return path
+
+    def _import(self, path: str):
+        return importer.import_zip(
+            path, store_path=self.store_path, vin=VIN, tz=timezone.utc
+        )
+
+    def _rows(self):
+        with store.opened(self.store_path) as conn:
+            return (
+                store.trips_between(conn, VIN, 0, 2**40),
+                store.charges_between(conn, VIN, 0, 2**40),
+            )
+
+    def _live_charge(self, **overrides):
+        row = {
+            "id": f"charge:{VIN}:{START - 60}", "vin": VIN,
+            "started_at": START - 60, "ended_at": START + 5425,
+            "energy_kwh": 9.0, "soc_start": 40, "soc_end": 50,
+            "range_start_km": None, "range_end_km": None,
+            "peak_power_kw": 7.0, "avg_power_kw": 7.0,
+            "duration_s": 5485, "is_dc": 0, "odometer_km": None,
+            "cost": None, "currency": None,
+            "start_lat": None, "start_lon": None, "estimated": 1,
+        }
+        row.update(overrides)
+        return row
+
+    def _export_charge(self, charge_id: str, started: int, ended: int, **overrides):
+        row = {
+            "id": charge_id, "vin": VIN, "started_at": started, "ended_at": ended,
+            "energy_kwh": 5.0, "soc_start": 40, "soc_end": 50,
+            "range_start_km": None, "range_end_km": None,
+            "peak_power_kw": 7.0, "avg_power_kw": 7.0,
+            "duration_s": ended - started, "is_dc": 0, "odometer_km": None,
+            "cost": None, "currency": None,
+            "start_lat": None, "start_lon": None, "estimated": 1,
+            "energy_input_kwh": 5.0, "pack_volt_start": None,
+            "pack_volt_end": None, "pack_volt_min": None, "pack_volt_max": None,
+            "pack_volt_mean": None, "pack_temp_min": None, "pack_temp_max": None,
+            "coverage": 1.0, "implied_pack_kwh": None,
+        }
+        row.update(overrides)
+        return row
+
+    def test_a_shorter_export_imported_last_does_not_replace_the_full_session(self):
+        full = self._write("full.zip", export_zip())
+        prefix = self._write(
+            "prefix.zip", export_zip(power_seconds=600, operation_seconds=121)
+        )
+        self.assertIsNone(self._import(full)["error"])
+        full_trips, full_charges = self._rows()
+        result = self._import(prefix)
+        self.assertIsNone(result["error"])
+        self.assertEqual(result["trips"], 0)
+        self.assertEqual(result["charges"], 0)
+        self.assertEqual(result["conflicts"], 0)
+        trips, charges = self._rows()
+        self.assertEqual(len(trips), 1)
+        self.assertEqual(len(charges), 1)
+        self.assertEqual(trips[0]["ended_at"], full_trips[0]["ended_at"])
+        self.assertEqual(charges[0]["ended_at"], full_charges[0]["ended_at"])
+
+    def test_a_fuller_export_replaces_a_prefix_and_keeps_a_manual_price(self):
+        prefix = self._write(
+            "prefix.zip", export_zip(power_seconds=600, operation_seconds=121)
+        )
+        full = self._write("full.zip", export_zip())
+        self.assertIsNone(self._import(prefix)["error"])
+        prefix_trips, prefix_charges = self._rows()
+        with store.opened(self.store_path) as conn:
+            self.assertTrue(store.set_charge_cost(
+                conn, VIN, prefix_charges[0]["id"], 12.5, "EUR"
+            ))
+        result = self._import(full)
+        self.assertIsNone(result["error"])
+        self.assertEqual(result["charges"], 1)
+        trips, charges = self._rows()
+        self.assertEqual(len(trips), 1)
+        self.assertEqual(len(charges), 1)
+        self.assertLess(prefix_trips[0]["ended_at"], trips[0]["ended_at"])
+        self.assertLess(prefix_charges[0]["ended_at"], charges[0]["ended_at"])
+        self.assertEqual(charges[0]["cost"], 12.5)
+        self.assertEqual(charges[0]["currency"], "EUR")
+
+    def test_a_saved_zero_price_survives_a_zip_replacement(self):
+        prefix = self._write(
+            "prefix.zip", export_zip(power_seconds=600, operation_seconds=121)
+        )
+        full = self._write("full.zip", export_zip())
+        self._import(prefix)
+        _, prefix_charges = self._rows()
+        with store.opened(self.store_path) as conn:
+            store.set_charge_cost(conn, VIN, prefix_charges[0]["id"], 0.0, "EUR")
+        self._import(full)
+        _, charges = self._rows()
+        self.assertEqual(len(charges), 1)
+        self.assertEqual(charges[0]["cost"], 0.0)
+        self.assertEqual(charges[0]["currency"], "EUR")
+
+    def test_a_manual_price_on_a_live_charge_moves_to_the_measured_export(self):
+        with store.opened(self.store_path) as conn:
+            store.replace_charges(
+                conn, VIN, 0, 2**40,
+                [self._live_charge(cost=0.0, currency="EUR")], {},
+            )
+        result = self._import(self._write("full.zip", export_zip()))
+        self.assertIsNone(result["error"])
+        _, charges = self._rows()
+        self.assertEqual(len(charges), 1)
+        self.assertEqual(charges[0]["origin"], "export")
+        self.assertEqual(charges[0]["cost"], 0.0)
+        self.assertEqual(charges[0]["currency"], "EUR")
+        self.assertEqual(result["conflicts"], 0)
+
+    def test_a_conflicting_live_price_is_kept_not_overwritten(self):
+        prefix = self._write(
+            "prefix.zip", export_zip(power_seconds=600, operation_seconds=121)
+        )
+        full = self._write("full.zip", export_zip())
+        self._import(prefix)
+        _, prefix_charges = self._rows()
+        with store.opened(self.store_path) as conn:
+            store.set_charge_cost(conn, VIN, prefix_charges[0]["id"], 6.0, "EUR")
+            store.replace_charges(
+                conn, VIN, 0, 2**40,
+                [self._live_charge(cost=4.0, currency="EUR")], {},
+            )
+        result = self._import(full)
+        self.assertIsNone(result["error"])
+        self.assertEqual(result["conflicts"], 1)
+        _, charges = self._rows()
+        self.assertEqual(len(charges), 2)
+        prices = {
+            (row["origin"], row["cost"], row["currency"]) for row in charges
+        }
+        self.assertEqual(
+            prices,
+            {("export", 6.0, "EUR"), ("live", 4.0, "EUR")},
+        )
+
+    def test_two_different_manual_prices_on_matching_export_rows_is_a_conflict(self):
+        with store.opened(self.store_path) as conn:
+            store.upsert_export_charges(conn, [
+                self._export_charge(
+                    f"export:charge:{VIN}:{START}", START, START + 1000,
+                    cost=5.0, currency="EUR",
+                ),
+                self._export_charge(
+                    f"export:charge:{VIN}:{START + 500}", START + 500, START + 1500,
+                    cost=7.0, currency="EUR",
+                ),
+            ])
+        result = self._import(self._write("full.zip", export_zip()))
+        self.assertIsNone(result["error"])
+        self.assertEqual(result["conflicts"], 1)
+        self.assertEqual(result["charges"], 0)
+        _, charges = self._rows()
+        self.assertEqual(len(charges), 2)
+        self.assertEqual(
+            sorted(row["cost"] for row in charges), [5.0, 7.0]
+        )
+
+    def test_a_non_contained_overlap_is_a_conflict(self):
+        full = self._write("full.zip", export_zip())
+        shifted = self._write(
+            "shifted.zip",
+            export_zip(operation_seconds=1800, operation_start_offset=600),
+        )
+        self._import(full)
+        full_trips, _ = self._rows()
+        result = self._import(shifted)
+        self.assertIsNone(result["error"])
+        self.assertEqual(result["conflicts"], 1)
+        trips, _ = self._rows()
+        self.assertEqual(len(trips), 1)
+        self.assertEqual(trips[0]["ended_at"], full_trips[0]["ended_at"])
+
+
 class ExportDateTest(unittest.TestCase):
     def test_daily_and_monthly_names(self):
         self.assertEqual(
@@ -373,26 +568,58 @@ class ExportDateTest(unittest.TestCase):
 
 
 class CoverageTest(unittest.TestCase):
-    def test_a_window_with_most_days_archived_is_covered(self):
-        from datetime import date
+    """Issue #71: never skip a ZIP on an assumed coverage window."""
 
+    def test_most_days_archived_does_not_skip_a_new_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             store_path = f"{tmp}/cardata.db"
             with store.opened(store_path) as conn:
-                for offset in range(25):
+                # 26 days ending 31 Oct, missing the ZIP's own end day (1 Nov).
+                for offset in range(26):
                     ts = int(
-                        datetime(2026, 11, 1, 12, tzinfo=timezone.utc).timestamp()
+                        datetime(2026, 10, 31, 12, tzinfo=timezone.utc).timestamp()
                     ) - offset * 86400
-                    store.insert_export_samples(
-                        conn, [(VIN, ts, "power", "{}")]
-                    )
+                    store.insert_export_samples(conn, [(VIN, ts, "power", "{}")])
+            incoming = os.path.join(tmp, "incoming")
+            os.makedirs(incoming)
+            path = os.path.join(incoming, "2026-11-01-1200-abc.zip")
+            with open(path, "wb") as handle:
+                handle.write(export_zip())
             runner = importer.CardataImporter(
-                store_path=store_path, vin=VIN, directory=tmp, tz=timezone.utc
+                store_path=store_path, vin=VIN, directory=incoming, tz=timezone.utc
             )
-            with store.opened(store_path) as conn:
-                self.assertTrue(runner._window_covered(conn, date(2026, 11, 1)))
-            with store.opened(store_path) as conn:
-                self.assertFalse(runner._window_covered(conn, date(2026, 12, 20)))
+            runner._queue_next()
+            self.assertEqual(runner._queue.get_nowait(), path)
+            self.assertTrue(os.path.isfile(path))
+            self.assertFalse(
+                os.path.exists(os.path.join(incoming, "covered", os.path.basename(path)))
+            )
+
+    def test_only_a_previously_imported_digest_is_skipped(self):
+        import shutil
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store_path = f"{tmp}/cardata.db"
+            source = os.path.join(tmp, "export.zip")
+            with open(source, "wb") as handle:
+                handle.write(export_zip())
+            imported = importer.import_zip(
+                source, store_path=store_path, vin=VIN, tz=timezone.utc
+            )
+            self.assertIsNone(imported["error"])
+            incoming = os.path.join(tmp, "incoming")
+            os.makedirs(incoming)
+            duplicate = os.path.join(incoming, "2026-11-01-export.zip")
+            shutil.copyfile(source, duplicate)
+            runner = importer.CardataImporter(
+                store_path=store_path, vin=VIN, directory=incoming, tz=timezone.utc
+            )
+            runner._queue_next()
+            self.assertTrue(runner._queue.empty())
+            self.assertFalse(os.path.exists(duplicate))
+            self.assertTrue(os.path.isfile(
+                os.path.join(incoming, "covered", os.path.basename(duplicate))
+            ))
 
 
 class WatcherTest(unittest.TestCase):

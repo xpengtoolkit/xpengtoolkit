@@ -723,6 +723,41 @@ def replace_charges(
     return len(charges)
 
 
+def delete_export_trips(
+    conn: sqlite3.Connection, vin: str, ids: Sequence[str]
+) -> int:
+    """Delete export trips by id, and their tracks (issue #72)."""
+    if not ids:
+        return 0
+    conn.executemany(
+        "DELETE FROM trip_points WHERE trip_id = ?", [(trip_id,) for trip_id in ids]
+    )
+    before = conn.total_changes
+    conn.executemany(
+        "DELETE FROM trips WHERE id = ? AND vin = ? AND origin = 'export'",
+        [(trip_id, vin) for trip_id in ids],
+    )
+    return conn.total_changes - before
+
+
+def delete_export_charges(
+    conn: sqlite3.Connection, vin: str, ids: Sequence[str]
+) -> int:
+    """Delete export charges by id, and their curves (issues #70 and #72)."""
+    if not ids:
+        return 0
+    conn.executemany(
+        "DELETE FROM charge_points WHERE charge_id = ?",
+        [(charge_id,) for charge_id in ids],
+    )
+    before = conn.total_changes
+    conn.executemany(
+        "DELETE FROM charges WHERE id = ? AND vin = ? AND origin = 'export'",
+        [(charge_id, vin) for charge_id in ids],
+    )
+    return conn.total_changes - before
+
+
 def upsert_export_trips(conn: sqlite3.Connection, rows: Sequence[dict[str, Any]]) -> int:
     """Insert backfilled trips, replacing the same export row on a re-import.
 
@@ -790,12 +825,19 @@ def export_charges_overlapping(
     return [dict(row) for row in rows]
 
 
-def delete_superseded_live_charges(
+def supersede_live_charges(
     conn: sqlite3.Connection, vin: str, export_rows: Sequence[Mapping[str, Any]]
-) -> int:
-    """Drop live charges that a just-imported export charge now covers."""
+) -> tuple[int, int]:
+    """Drop live charges a just-imported export covers; keep manual prices.
+
+    Issue #70: a manual total on the live row (a saved zero included) moves to
+    the one export row that replaces it. If the match is ambiguous (more than
+    one export row) or the export row already carries a different manual price,
+    the live row is kept and counted as a conflict: a manual entry is never
+    silently overwritten. Returns ``(deleted, conflicts)``.
+    """
     if not export_rows:
-        return 0
+        return 0, 0
     start = min(int(row["started_at"]) for row in export_rows)
     end = max(int(row["ended_at"]) for row in export_rows)
     rows = conn.execute(
@@ -803,17 +845,51 @@ def delete_superseded_live_charges(
         "AND started_at < ? AND ended_at > ?",
         (vin, end, start),
     ).fetchall()
-    ids = [
-        row["id"]
-        for row in rows
-        if charge_superseded_by_export(dict(row), export_rows)
-    ]
-    if ids:
-        conn.executemany("DELETE FROM charges WHERE id = ?", [(i,) for i in ids])
+    deleted: list[str] = []
+    conflicts = 0
+    for row in rows:
+        live = dict(row)
+        matches = [
+            export for export in export_rows
+            if charge_superseded_by_export(live, [export])
+        ]
+        if not matches:
+            continue
+        if live.get("cost") is not None:
+            manual = {
+                (export.get("cost"), export.get("currency"))
+                for export in matches
+                if export.get("cost") is not None
+            }
+            if len(matches) != 1 or len(manual) > 1 or (
+                manual
+                and next(iter(manual)) != (live["cost"], live["currency"])
+            ):
+                conflicts += 1
+                continue
+            match = matches[0]
+            match["cost"], match["currency"] = live["cost"], live["currency"]
+            conn.execute(
+                "UPDATE charges SET cost = ?, currency = ? WHERE id = ?",
+                (live["cost"], live["currency"], match["id"]),
+            )
+        deleted.append(live["id"])
+    if deleted:
         conn.executemany(
-            "DELETE FROM charge_points WHERE charge_id = ?", [(i,) for i in ids]
+            "DELETE FROM charges WHERE id = ?", [(charge_id,) for charge_id in deleted]
         )
-    return len(ids)
+        conn.executemany(
+            "DELETE FROM charge_points WHERE charge_id = ?",
+            [(charge_id,) for charge_id in deleted],
+        )
+    return len(deleted), conflicts
+
+
+def delete_superseded_live_charges(
+    conn: sqlite3.Connection, vin: str, export_rows: Sequence[Mapping[str, Any]]
+) -> int:
+    """Deleted count only, for callers that do not need the conflict count."""
+    return supersede_live_charges(conn, vin, export_rows)[0]
 
 
 def upsert_export_charges(

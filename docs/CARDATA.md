@@ -168,7 +168,19 @@ The parse rules are the same measured rules
 the EVConduit pipeline uses (current is negative into the pack, charging is
 `ldcu_chrgpwr`, CAN sentinels are absence, gear 4 is Park). Each gets
 `origin = export` and a `export:` id derived from its start instant, so
-re-importing an overlapping rolling window replaces rather than duplicates.
+re-importing an overlapping rolling window reconciles rather than duplicates:
+for one car, two sessions whose intervals overlap are the same event, and the
+fuller record wins whatever the import order — a contained prefix or suffix
+never replaces a complete session. An overlap that is neither contained is a
+conflict: the existing rows are kept and the import reports it. A manual charge
+cost (a saved zero included) moves with the session when a fuller export or a
+measured export replaces the live estimate; differing manual prices are left
+alone as a conflict.
+
+The folder watcher and the EVConduit pull skip only a file/item whose exact
+content digest (or provider id) was imported successfully before. An assumed
+rolling window with most days archived is not proof that a ZIP is covered, so
+the file is still imported when in doubt.
 
 **Maps.** A trip detail page draws the recorded positions on a map (Leaflet,
 bundled with the integration; tiles come from Esri's street basemap, so the
@@ -244,7 +256,8 @@ The rate prices every charge the same; a public or free charger did not. Open
 the charge from the Charging tab or the recent list: the **Cost** card has a
 field for the total paid. Enter it (0 is a free charge) and **Save cost**; leave
 it empty and save to go back to the configured rate. The figure is stored on the
-charge row and kept across the live rebuild (matched by charge id), and the
+charge row and kept across the live rebuild (matched by charge id) and across a
+ZIP replacement of the same session (issues #70, #72), and the
 totals — Charging, the Overview cost KPI and the monthly report — add up each
 charge's own cost where one is saved and the rate where none is. Saving is
 admin-only, like the rate itself.
