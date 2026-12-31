@@ -391,6 +391,13 @@ class Telemetry:
     #: Set by the provider to keep a session open across a state-code blip.
     #: None means "read the raw payload"; True forces ``Charging``.
     force_charging: bool | None = None
+    #: Unix seconds of the fix these coordinates came from (issue #69). Kept
+    #: separate from ``data_ms`` (the monotonic transport timestamp) and left
+    #: at the last real acquisition across a GPS gap; None if never seen.
+    gps_as_of: int | None = None
+    #: True only when this snapshot's own frame carried a complete position.
+    #: None lets direct callers derive it from the raw frame.
+    gps_fix: bool | None = None
 
 
 def _now_ms() -> int:
@@ -407,21 +414,44 @@ def _timestamp_ms(snapshot: Telemetry) -> int:
     return int(snapshot.data_ms or snapshot.now_ms or _now_ms())
 
 
+def _valid_position(lat: Any, lon: Any) -> tuple[float, float] | None:
+    """A complete plausible position, or None: absence is not (0, 0)."""
+    latitude, longitude = as_float(lat), as_float(lon)
+    if latitude is None or longitude is None:
+        return None
+    if latitude == 0 and longitude == 0:
+        return None
+    if not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
+        return None
+    return latitude, longitude
+
+
+def position_fix(raw: Mapping[str, Any]) -> tuple[float, float] | None:
+    """The complete, plausible fix in a raw frame, or None (issue #69).
+
+    A frame carrying only one of latitude/longitude is not a fix: taking the
+    present half and the cached other half would invent a position.
+    """
+    return _valid_position(
+        dig(raw, "interval", "drive", "latitude"),
+        dig(raw, "interval", "drive", "longitude"),
+    )
+
+
 def _position(snapshot: Telemetry) -> tuple[float, float]:
     """Latitude/longitude, carried forward when the frame has none.
 
     A position is mandatory in TeslaMate's ``positions`` table; without one the
     insert raises and TeslaMate's car process crashes. The provider therefore
     remembers the last position it served, and this is the last-resort value
-    used only before a car has ever reported one.
+    used only before a car has ever reported one. Cached and placeholder
+    coordinates stay numeric here; ``gps_as_of`` is what says how fresh they
+    are (issue #69).
     """
-    lat = as_float(dig(snapshot.raw, "interval", "drive", "latitude"))
-    lon = as_float(dig(snapshot.raw, "interval", "drive", "longitude"))
-    if lat is None:
-        lat = snapshot.fallback_latitude
-    if lon is None:
-        lon = snapshot.fallback_longitude
-    return (lat if lat is not None else 0.0, lon if lon is not None else 0.0)
+    fix = position_fix(snapshot.raw)
+    if fix is None:
+        fix = _valid_position(snapshot.fallback_latitude, snapshot.fallback_longitude)
+    return fix if fix is not None else (0.0, 0.0)
 
 
 def _power_kw(snapshot: Telemetry) -> int:
@@ -447,12 +477,29 @@ def _battery(snapshot: Telemetry) -> tuple[int | None, float | None]:
     return soc, km_to_miles(range_km)
 
 
+def _source_ms(snapshot: Telemetry) -> int:
+    """The source data time, before the provider's monotonic transport time."""
+    return int(snapshot.data_ms or snapshot.now_ms or _now_ms())
+
+
 def build_drive_state(snapshot: Telemetry) -> dict[str, Any]:
     """Tesla's ``drive_state``."""
     latitude, longitude = _position(snapshot)
     heading = as_float(dig(snapshot.raw, "interval", "drive", "angle"))
     speed = kmh_to_mph(as_float(dig(snapshot.raw, "interval", "drive", "speed")))
     timestamp = _timestamp_ms(snapshot)
+    # Issue #69: gps_as_of is when these coordinates were acquired, in Unix
+    # seconds (Tesla's unit), not the transport timestamp. The provider fills
+    # both fields; a direct caller with a raw fix gets its source data time.
+    has_fix = snapshot.gps_fix if snapshot.gps_fix is not None else (
+        position_fix(snapshot.raw) is not None
+    )
+    if snapshot.gps_as_of is not None:
+        gps_as_of: int | None = snapshot.gps_as_of
+    elif has_fix:
+        gps_as_of = _source_ms(snapshot) // 1000
+    else:
+        gps_as_of = None
     return {
         "latitude": latitude,
         "longitude": longitude,
@@ -461,7 +508,7 @@ def build_drive_state(snapshot: Telemetry) -> dict[str, Any]:
         "power": _power_kw(snapshot),
         "shift_state": shift_state(snapshot.raw),
         "timestamp": timestamp,
-        "gps_as_of": timestamp,
+        "gps_as_of": gps_as_of,
         "native_latitude": latitude,
         "native_longitude": longitude,
         "native_location_supported": 1,

@@ -459,6 +459,54 @@ class TestVehicleDataShape(unittest.TestCase):
         self.assertEqual(data["latitude"], -33.9)
         self.assertEqual(data["longitude"], 151.2)
 
+    def test_gps_as_of_is_the_source_acquisition_time_in_seconds(self):
+        data = self._data(DRIVING)["drive_state"]
+        self.assertEqual(data["gps_as_of"], 1_700_000_000)
+
+    def test_a_cached_position_keeps_the_old_gps_time(self):
+        raw = json.loads(json.dumps(PARKED))
+        raw["msg_content"]["interval"]["drive"] = {"speed": 0}
+        data = self._data(
+            raw,
+            fallback_latitude=-33.9,
+            fallback_longitude=151.2,
+            gps_as_of=1_699_999_000,
+            gps_fix=False,
+        )["drive_state"]
+        self.assertEqual(data["latitude"], -33.9)
+        self.assertEqual(data["longitude"], 151.2)
+        self.assertEqual(data["gps_as_of"], 1_699_999_000)
+
+    def test_a_partial_position_does_not_mix_with_the_cached_pair(self):
+        raw = json.loads(json.dumps(PARKED))
+        raw["msg_content"]["interval"]["drive"] = {"latitude": -33.0}
+        data = self._data(
+            raw,
+            fallback_latitude=-33.9,
+            fallback_longitude=151.2,
+            gps_as_of=1_699_999_000,
+            gps_fix=False,
+        )["drive_state"]
+        self.assertEqual((data["latitude"], data["longitude"]), (-33.9, 151.2))
+        self.assertEqual(data["gps_as_of"], 1_699_999_000)
+
+    def test_zero_zero_is_not_a_fix(self):
+        raw = json.loads(json.dumps(PARKED))
+        raw["msg_content"]["interval"]["drive"].update({"latitude": 0, "longitude": 0})
+        data = self._data(raw)["drive_state"]
+        self.assertEqual((data["latitude"], data["longitude"]), (0.0, 0.0))
+        self.assertIsNone(data["gps_as_of"])
+
+    def test_placeholder_position_stays_numeric_without_a_gps_time(self):
+        raw = json.loads(json.dumps(PARKED))
+        raw["msg_content"]["interval"]["drive"] = {"speed": 0}
+        data = self._data(raw, gps_as_of=None, gps_fix=False)["drive_state"]
+        self.assertIsInstance(data["latitude"], float)
+        self.assertIsInstance(data["longitude"], float)
+        self.assertEqual((data["latitude"], data["longitude"]), (0.0, 0.0))
+        self.assertIsNone(data["gps_as_of"])
+        self.assertIsInstance(data["timestamp"], int)
+
     def test_charger_phases_is_null(self):
         # positions/charges have a DB check constraint: phases > 0 or null.
         self.assertIsNone(self._data(CHARGING)["charge_state"]["charger_phases"])

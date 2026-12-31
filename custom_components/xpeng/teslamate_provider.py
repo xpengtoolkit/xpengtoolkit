@@ -59,6 +59,7 @@ from .teslamate_mapping import (
     frame,
     is_charging,
     km_to_miles,
+    position_fix,
     shift_state,
     snapshot_from_coordinator,
     stable_ids,
@@ -139,6 +140,8 @@ class _CarState:
     last_timestamp_ms: int = 0
     last_latitude: float | None = None
     last_longitude: float | None = None
+    #: Unix seconds of the last complete fix actually observed (issue #69).
+    last_gps_as_of: int | None = None
     charging: bool = False
     last_charge_evidence: float = 0.0
     charge_start_soc: int | None = None
@@ -333,16 +336,22 @@ class TeslaMateProvider:
         car.last_timestamp_ms = timestamp
 
         raw = snapshot.raw or {}
-        latitude = as_float(dig(raw, "interval", "drive", "latitude"))
-        longitude = as_float(dig(raw, "interval", "drive", "longitude"))
-        if latitude is not None and longitude is not None:
-            car.last_latitude, car.last_longitude = latitude, longitude
+        fix = position_fix(raw)
+        if fix is not None:
+            car.last_latitude, car.last_longitude = fix
+            # The acquisition time is the frame's own data time, not the
+            # monotonic transport time about to replace data_ms (issue #69).
+            car.last_gps_as_of = int(
+                (snapshot.data_ms or snapshot.now_ms or now) // 1000
+            )
 
         charging = self._effective_charging(snapshot, car)
 
         return replace(
             snapshot,
             data_ms=timestamp,
+            gps_as_of=car.last_gps_as_of,
+            gps_fix=fix is not None,
             fallback_latitude=car.last_latitude,
             fallback_longitude=car.last_longitude,
             force_charging=True if charging else None,

@@ -312,6 +312,60 @@ if HAVE_AIOHTTP:  # pragma: no branch - the whole suite is skipped without it
                 second["drive_state"]["timestamp"], 1_000_000_000_000
             )
 
+        async def test_gps_as_of_is_the_fix_time_not_the_transport_time(self):
+            first = self.provider._prepare(snapshot(DRIVING_RAW))
+            data = mapping.build_drive_state(first)
+            self.assertEqual(data["gps_as_of"], 1_700_000_000)
+            self.assertAlmostEqual(data["latitude"], -33.8688, places=4)
+
+            # A later frame without a complete position: the coordinates are
+            # carried forward for TeslaMate's non-null schema, but gps_as_of
+            # stays at the real acquisition time, not the transport timestamp.
+            gone = json.loads(json.dumps(DRIVING_RAW))
+            gone["interval"]["drive"].pop("latitude")
+            gone["interval"]["drive"].pop("longitude")
+            prepared = self.provider._prepare(snapshot(
+                gone, now_ms=1_700_000_600_000, data_ms=1_700_000_590_000,
+            ))
+            self.assertFalse(prepared.gps_fix)
+            self.assertEqual(prepared.gps_as_of, 1_700_000_000)
+            data = mapping.build_drive_state(prepared)
+            self.assertEqual(data["latitude"], -33.8688)
+            self.assertEqual(data["longitude"], 151.2093)
+            self.assertEqual(data["gps_as_of"], 1_700_000_000)
+            self.assertEqual(data["timestamp"], 1_700_000_600_000)
+
+        async def test_a_partial_position_does_not_replace_the_last_fix(self):
+            self.provider._prepare(snapshot(DRIVING_RAW))
+            partial = json.loads(json.dumps(DRIVING_RAW))
+            partial["interval"]["drive"]["latitude"] = -33.0
+            partial["interval"]["drive"].pop("longitude")
+            prepared = self.provider._prepare(snapshot(
+                partial, now_ms=1_700_000_600_000, data_ms=1_700_000_590_000,
+            ))
+            self.assertFalse(prepared.gps_fix)
+            data = mapping.build_drive_state(prepared)
+            self.assertEqual(
+                (data["latitude"], data["longitude"]), (-33.8688, 151.2093)
+            )
+            self.assertEqual(data["gps_as_of"], 1_700_000_000)
+
+        async def test_no_gps_ever_keeps_numeric_coordinates_without_a_fix_time(self):
+            raw = json.loads(json.dumps(PARKED_RAW))
+            raw["interval"]["drive"].pop("latitude")
+            raw["interval"]["drive"].pop("longitude")
+            prepared = self.provider._prepare(snapshot(
+                raw, now_ms=1_700_000_000_000, data_ms=1_700_000_000_000,
+            ))
+            self.assertFalse(prepared.gps_fix)
+            self.assertIsNone(prepared.gps_as_of)
+            data = mapping.build_drive_state(prepared)
+            self.assertEqual((data["latitude"], data["longitude"]), (0.0, 0.0))
+            self.assertIsNone(data["gps_as_of"])
+            self.assertEqual(data["timestamp"], 1_700_000_000_000)
+            # The stream stays 13 numeric-or-nil columns and never nil lat/lon.
+            self.assertEqual(len(mapping.stream_value(prepared).split(",")), 13)
+
         async def test_charge_energy_is_tracked_across_a_session(self):
             vehicle = await self.vehicle()
             # Start charging at 64%, climb to 70% on an 87.5 kWh pack.

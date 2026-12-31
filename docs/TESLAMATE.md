@@ -146,7 +146,10 @@ The provider translates to the shapes TeslaMate's car process requires:
   timestamp and a numeric latitude/longitude. TeslaMate discards a response
   missing a block ("incomplete fetch result") and crashes the car's logger on a
   missing timestamp or position, so the provider carries the last known position
-  forward and never lets a timestamp go backwards.
+  forward and never lets a timestamp go backwards. `gps_as_of` is the Unix time
+  in seconds when those coordinates were actually acquired (null if the car has
+  never reported a valid fix); a cached, partial or placeholder position keeps
+  the old acquisition time and is not presented as a fresh fix (issue #69).
 * `vehicle_config` is always present even though XPENG is not a Tesla: TeslaMate
   matches `{:ok, attrs} = identify(vehicle)` on every online transition.
 
