@@ -104,7 +104,12 @@ The panel states this in the UI where it matters:
 * **Trip energy is a state-of-charge estimate** — `(soc_start - soc_end) × usable
   pack kWh` — because XPENG does not report motor power to this integration. A
   charge's energy is the same estimate, cross-checked against the charger power
-  the car did report; a charge that never reported power is flagged `est.`.
+  the car did report; a charge that never reported power is flagged `est.`. The
+  car's `chargeStatistics.usageElectricity` is `addedRange × 0.15 kWh/km` — its
+  range estimate converted at a fixed rate — so it never overrides either; it is
+  only a flagged last resort when neither the SoC nor power can give a value,
+  and its block is matched to a session only when `addedRange` and its own
+  `chargeTime` agree closely.
 * **Pack health is not shown as a percentage.** State of health needs a capacity
   measurement the car does not report here. The Battery tab shows charge habits,
   AC/DC mix and range instead of an invented number.

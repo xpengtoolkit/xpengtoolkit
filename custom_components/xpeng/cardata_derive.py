@@ -81,6 +81,15 @@ DC_PEAK_KW = 20.0
 #: marked estimated. Charger losses and a coarse SoC make a few percent normal.
 CHARGE_ENERGY_TOLERANCE = 0.15
 
+#: Tolerances for matching the car's last-charge statistics block to a session
+#: (issue #65). The old max(8 km, 15 %) range window let the previous charge
+#: (341 km added) through on a 303 km charge, and max(300 s, 25 %) on
+#: chargeTime let 15.2 min through on a 17.8 min session.
+CAR_CHARGE_RANGE_KM = 5.0
+CAR_CHARGE_RANGE_RATIO = 0.08
+CAR_CHARGE_TIME_SECONDS = 60.0
+CAR_CHARGE_TIME_RATIO = 0.10
+
 #: Downsampling for stored track and taper points: one point per minute plus the
 #: last one. A 30 s sample cadence already bounds this, but a 1 Hz burst (a
 #: command response) must not turn one trip into ten thousand rows.
@@ -568,7 +577,8 @@ def should_store(
     if previous_odo is not None and odo is not None and abs(odo - previous_odo) >= 1:
         return True
     # A newly completed charge rewrites these; store the frame so the session
-    # that just ended can pick up the car's own energy figure.
+    # that just ended can fall back to the statistics block when it has neither
+    # a state-of-charge nor a power estimate (issue #65), and the sensors update.
     for key in ("charge_usage_kwh", "charge_added_range_km"):
         before, after = _number(previous.get(key)), _number(current.get(key))
         if before != after:
@@ -1100,16 +1110,22 @@ def _car_charge_energy(
     ended: int,
     range_gain: float | None,
 ) -> float | None:
-    """The car's own energy for this charge, from its last-charge statistics.
+    """The car's own energy field, only as a last resort.
+
+    ``usageElectricity`` is exactly ``addedRange`` x 0.15 kWh/km (issue #65):
+    the car's range estimate converted at a fixed rate, not a measurement. It
+    therefore never replaces the state-of-charge estimate or the power
+    integral - those two are the energy figures; this is consulted only when
+    neither exists, and the row stays marked estimated.
 
     ``chargeStatistics`` describes the charge that just completed and stays in
     the state until the next one. It is matched to the session by its
     ``addedRange``: a block belonging to a different charge cannot be attached
-    to this one, so a mismatch leaves the SoC estimate in place. The block's
-    own ``chargeTime`` is a second witness (issue #54: a 38 kWh figure appeared
-    on a 54 kWh DC charge) - the car's duration has to be compatible with the
-    session's, or the block is from another charge whose added range merely
-    happens to be close.
+    to this one. The block's own ``chargeTime`` is a second witness (issue #54:
+    a 38 kWh figure appeared on a 54 kWh DC charge) - the car's duration has
+    to be compatible with the session's, or the block is from another charge
+    whose added range merely happens to be close. Both tolerances are tight
+    (issue #65): 5 km / 8 % and 60 s / 10 %, not 8 km / 15 % and 300 s / 25 %.
     """
     if range_gain is None or range_gain <= 0:
         return None
@@ -1122,12 +1138,16 @@ def _car_charge_energy(
         usage = _number(row.get("charge_usage_kwh"))
         if added is None or usage is None or usage <= 0:
             continue
-        if abs(added - range_gain) > max(8.0, added * 0.15):
+        if abs(added - range_gain) > max(
+            CAR_CHARGE_RANGE_KM, added * CAR_CHARGE_RANGE_RATIO
+        ):
             continue
         charge_time = _number(row.get("charge_time_ms"))
         if charge_time is not None and charge_time > 0:
             own_duration = charge_time / 1000.0
-            if abs(own_duration - duration) > max(300.0, 0.25 * duration):
+            if abs(own_duration - duration) > max(
+                CAR_CHARGE_TIME_SECONDS, CAR_CHARGE_TIME_RATIO * duration
+            ):
                 continue
         return usage
     return None
@@ -1169,23 +1189,31 @@ def segment_charges(
         power_kwh = _integrate_power(rows)
         ranges = [r for r in (_number(r.get("range_km")) for r in rows) if r is not None]
         range_gain = (ranges[-1] - ranges[0]) if len(ranges) >= 2 else None
-        car_energy = _car_charge_energy(
-            all_samples, started=started, ended=ended, range_gain=range_gain
-        )
-        if car_energy is not None:
-            energy = car_energy
-            estimated = False
+        # Issue #65: the car's chargeStatistics.usageElectricity is exactly
+        # addedRange x 0.15 kWh/km - its range estimate converted at a fixed
+        # rate, not a measurement. It must not replace the state-of-charge
+        # estimate: the range follows recent consumption (40.5 kWh after a
+        # downhill drive, 33.15 kWh after a motorway run, for 46-56 % of an
+        # 80 kWh pack). SoC x capacity is the energy into the pack; the power
+        # integral stands in only when the SoC cannot be read, and the car's
+        # statistics block is a last resort, always flagged estimated.
+        if soc_kwh is not None:
+            energy = soc_kwh
+        elif power_kwh is not None:
+            energy = power_kwh
         else:
-            candidates = [value for value in (soc_kwh, power_kwh) if value is not None]
-            if not candidates:
-                return
-            energy = max(candidates)
-            estimated = (
-                power_kwh is None
-                or soc_kwh is None
-                or abs(power_kwh - soc_kwh)
-                > CHARGE_ENERGY_TOLERANCE * max(energy, 0.1)
+            car_energy = _car_charge_energy(
+                all_samples, started=started, ended=ended, range_gain=range_gain
             )
+            if car_energy is None:
+                return
+            energy = car_energy
+        estimated = (
+            soc_kwh is None
+            or power_kwh is None
+            or abs(power_kwh - soc_kwh)
+            > CHARGE_ENERGY_TOLERANCE * max(energy, 0.1)
+        )
         if energy < MIN_CHARGE_KWH:
             return
         flagged = any(bool(r.get("charging")) for r in rows)

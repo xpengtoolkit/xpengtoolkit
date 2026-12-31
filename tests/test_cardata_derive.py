@@ -616,6 +616,29 @@ class ChargeTest(unittest.TestCase):
         charges, _ = derive.segment_charges(rows, capacity_kwh=80.0)
         self.assertEqual(charges[0]["estimated"], 1)
 
+    def test_the_soc_estimate_is_the_energy_even_when_power_reads_higher(self):
+        # issue #65: the Energy figure is energy into the pack; SoC x capacity is
+        # the primary value, the power integral only a cross-check/fallback.
+        rows = [charging(0, soc=50, power=60.0), charging(600, soc=55, power=60.0),
+                charging(1200, soc=60, power=60.0)]
+        charges, _ = derive.segment_charges(rows, capacity_kwh=80.0)
+        self.assertAlmostEqual(charges[0]["energy_kwh"], 8.0)
+        self.assertEqual(charges[0]["estimated"], 1)
+
+    def test_agreeing_soc_and_power_are_not_flagged_estimated(self):
+        rows = [charging(0, soc=40, power=16.0), charging(900, soc=45, power=16.0),
+                charging(1800, soc=50, power=16.0)]
+        charges, _ = derive.segment_charges(rows, capacity_kwh=80.0)
+        self.assertAlmostEqual(charges[0]["energy_kwh"], 8.0)
+        self.assertEqual(charges[0]["estimated"], 0)
+
+    def test_power_is_the_fallback_when_the_soc_cannot_be_read(self):
+        rows = [charging(0, soc=None, power=7.0), charging(600, soc=None, power=7.0),
+                charging(1200, soc=None, power=7.0)]
+        charges, _ = derive.segment_charges(rows, capacity_kwh=80.0)
+        self.assertAlmostEqual(charges[0]["energy_kwh"], 7.0 * 1200 / 3600, places=3)
+        self.assertEqual(charges[0]["estimated"], 1)
+
     def test_two_charges_on_either_side_of_a_day_are_separate(self):
         rows = [charging(0, soc=40, power=7.0), charging(600, soc=50, power=7.0),
                 charging(20000, soc=30, power=7.0), charging(20600, soc=40, power=7.0)]
@@ -720,10 +743,13 @@ class ChargeFromRiseTest(unittest.TestCase):
             "the curve should carry implied power for RIS samples",
         )
 
-    def test_the_cars_last_charge_energy_is_used_when_the_range_matches(self):
+    def test_the_cars_added_range_energy_does_not_replace_the_soc_estimate(self):
+        # issue #65: usageElectricity is addedRange x 0.15, not a measurement.
+        # A block matching this session (range +134 km, 20.1 kWh) must not
+        # override the SoC estimate of 51 -> 77 % on 87.5 kWh (22.75 kWh).
         charges, _ = derive.segment_charges(self._rows(stats=134), capacity_kwh=87.5)
-        self.assertEqual(charges[0]["energy_kwh"], 20.1)
-        self.assertEqual(charges[0]["estimated"], 0)
+        self.assertAlmostEqual(charges[0]["energy_kwh"], 22.75, places=2)
+        self.assertEqual(charges[0]["estimated"], 1)
 
     def test_statistics_from_another_charge_are_not_attached(self):
         charges, _ = derive.segment_charges(self._rows(stats=50), capacity_kwh=87.5)
@@ -740,13 +766,56 @@ class ChargeFromRiseTest(unittest.TestCase):
         charges, _ = derive.segment_charges(rows, capacity_kwh=87.5)
         self.assertAlmostEqual(charges[0]["energy_kwh"], 22.75, places=2)
 
-    def test_statistics_with_a_compatible_duration_are_attached(self):
+    def test_statistics_with_a_compatible_duration_are_still_not_the_energy(self):
         rows = self._rows(stats=134)
         for row in rows:
             if row.get("charge_usage_kwh") is not None:
                 row["charge_time_ms"] = 1330 * 1000
         charges, _ = derive.segment_charges(rows, capacity_kwh=87.5)
+        self.assertAlmostEqual(charges[0]["energy_kwh"], 22.75, places=2)
+        self.assertEqual(charges[0]["estimated"], 1)
+
+    def test_the_cars_block_is_only_a_flagged_last_resort(self):
+        # No SoC and no power: then, and only then, the car's usageElectricity
+        # can give a value - and the row stays marked estimated.
+        rows = [
+            dict(charging(0, soc=None, power=None), range_km=100.0,
+                 charge_usage_kwh=20.1, charge_added_range_km=134.0,
+                 charge_time_ms=1200 * 1000),
+            dict(charging(1200, soc=None, power=None), range_km=234.0,
+                 charge_usage_kwh=20.1, charge_added_range_km=134.0,
+                 charge_time_ms=1200 * 1000),
+        ]
+        charges, _ = derive.segment_charges(rows, capacity_kwh=87.5)
+        self.assertEqual(len(charges), 1)
         self.assertEqual(charges[0]["energy_kwh"], 20.1)
+        self.assertEqual(charges[0]["estimated"], 1)
+
+    def test_a_stale_statistics_block_is_rejected_by_the_tight_match(self):
+        # issue #65: the 25 Dec 13:39 charge (range +303 km, 17.8 min) showed
+        # the 10:45 block (+341 km, 15.2 min). The old max(8 km, 15 %) and
+        # max(300 s, 25 %) tolerances both let it through.
+        def block(**fields):
+            row = dict(charging(1068, soc=None, power=None), range_km=1303.0,
+                       charge_usage_kwh=51.15)
+            row.update(fields)
+            return [row]
+
+        # A block from another charge by added range (341 vs 303 km).
+        self.assertIsNone(derive._car_charge_energy(
+            block(charge_added_range_km=341.0, charge_time_ms=1068 * 1000),
+            started=0, ended=1068, range_gain=303.0,
+        ))
+        # Same range, but its chargeTime is 15.2 min on a 17.8 min session.
+        self.assertIsNone(derive._car_charge_energy(
+            block(charge_added_range_km=303.0, charge_time_ms=912 * 1000),
+            started=0, ended=1068, range_gain=303.0,
+        ))
+        # A block that really matches both still attaches (as a last resort).
+        self.assertEqual(derive._car_charge_energy(
+            block(charge_added_range_km=303.0, charge_time_ms=1068 * 1000),
+            started=0, ended=1068, range_gain=303.0,
+        ), 51.15)
 
     def test_a_one_percent_blip_is_not_a_charge(self):
         # issue #54: SoC up 1 % and back within seconds - 0.8 kWh, "0 min",
