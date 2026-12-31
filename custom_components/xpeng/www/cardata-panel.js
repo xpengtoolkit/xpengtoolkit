@@ -96,7 +96,9 @@
       "Turn on local recording": "Activer l'enregistrement local",
       "Loading…": "Chargement…",
       "Distance": "Distance",
+      "{n} trip": "{n} trajet",
       "{n} trips": {"one": "{n} trajet", "other": "{n} trajets"},
+      "{n} charge": "{n} charge",
       "{n} charges": {"one": "{n} charge", "other": "{n} charges"},
       "{n} sessions": {"one": "{n} session", "other": "{n} sessions"},
       "{n} recorded": {"one": "{n} enregistrement", "other": "{n} enregistrements"},
@@ -438,31 +440,79 @@
 
   /* ── charts ─────────────────────────────────────────────── */
 
-  function areaChart(rows, { height = 170, key = "distance_km", label = "km" } = {}) {
-    if (!rows.length) return `<div class="empty">${t("No data in this period.")}</div>`;
-    const width = 760, padX = 6, padTop = 14, padBottom = 20;
-    const max = Math.max(...rows.map((row) => Number(row[key]) || 0), 1);
-    const step = rows.length > 1 ? (width - padX * 2) / (rows.length - 1) : 0;
-    const points = rows.map((row, index) => {
-      const value = Number(row[key]) || 0;
-      return [
-        padX + index * step,
-        height - padBottom - (value / max) * (height - padTop - padBottom),
-      ];
-    });
-    const line = points.map((point, index) => `${index ? "L" : "M"}${point[0].toFixed(1)},${point[1].toFixed(1)}`).join(" ");
-    const area = `${line} L${points[points.length - 1][0].toFixed(1)},${height - padBottom} L${padX},${height - padBottom} Z`;
-    const grid = [0.25, 0.5, 0.75].map((fraction) => {
-      const y = padTop + fraction * (height - padTop - padBottom);
-      return `<line x1="${padX}" y1="${y}" x2="${width - padX}" y2="${y}" class="grid"/>`;
-    }).join("");
-    const ticks = [0, Math.floor(rows.length / 2), rows.length - 1]
-      .filter((value, index, list) => list.indexOf(value) === index)
-      .map((index) => {
-        const point = points[index];
-        return `<text x="${point[0].toFixed(1)}" y="${height - 4}" class="axis" text-anchor="${index === 0 ? "start" : index === rows.length - 1 ? "end" : "middle"}">${esc(dayLabel(rows[index].day))}</text>`;
-      }).join("");
+  // The charts of the current render, by data-chart index: where each point sits,
+  // and the text its tooltip shows. _bindCharts() reads them after the render.
+  let charts = [];
+
+  // The drawing is scaled to its card, text included: a phone gets a narrower
+  // one so that the axis stays readable.
+  const chartWidth = () => (window.innerWidth <= 600 ? 400 : 760);
+  const PAD_LEFT = 58;
+  const PAD_RIGHT = 16;
+
+  // An axis from zero to a round value at or above max, in three to five steps.
+  const niceScale = (max) => {
+    const raw = (max > 0 ? max : 1) / 4;
+    const magnitude = 10 ** Math.floor(Math.log10(raw));
+    const factor = [1, 2, 2.5, 5, 10].find((value) => value * magnitude >= raw * 0.999);
+    const step = factor * magnitude;
+    const count = Math.max(1, Math.ceil((max > 0 ? max : 1) / step - 1e-9));
+    const digits = Math.max(0, (factor === 2.5 ? 1 : 0) - Math.floor(Math.log10(magnitude) + 1e-9));
+    return {
+      top: step * count,
+      digits,
+      values: Array.from({ length: count + 1 }, (_, index) => index * step),
+    };
+  };
+
+  const yAxis = (scale, y, width, label) => scale.values.map((value) => `
+        <line x1="${PAD_LEFT}" y1="${y(value).toFixed(1)}" x2="${width - PAD_RIGHT}" y2="${y(value).toFixed(1)}" class="grid"/>
+        <text x="${PAD_LEFT - 8}" y="${(y(value) + 4).toFixed(1)}" class="axis" text-anchor="end">${esc(num(value, scale.digits))} ${esc(label)}</text>`).join("");
+
+  const dayAxis = (rows, x, height) => [0, Math.floor(rows.length / 2), rows.length - 1]
+    .filter((value, index, list) => list.indexOf(value) === index)
+    .map((index) => `<text x="${x(index).toFixed(1)}" y="${height - 4}" class="axis" text-anchor="${index === 0 ? "start" : index === rows.length - 1 ? "end" : "middle"}">${esc(dayLabel(rows[index].day))}</text>`)
+    .join("");
+
+  // Wraps a chart with its tooltip. `points` are [x, y] in drawing units, in
+  // order of x; `tip(index)` returns the value and what it belongs to.
+  const hoverable = (svg, { width, height, points, tip, bars = false }) => {
+    charts.push({ width, height, points, tip });
+    // The line also shows which day is meant when its bar is empty.
+    const cursor = `
+        <line class="cursor" y1="0" y2="${height - 20}" visibility="hidden"/>${bars ? "" : `
+        <circle class="cursor-dot" r="4.5" visibility="hidden"/>`}`;
     return `
+      <div class="chart-box" data-chart="${charts.length - 1}" tabindex="0">
+        ${svg.replace("</svg>", `${cursor}</svg>`)}
+        <div class="chart-tip" role="status" hidden><strong></strong><span></span></div>
+      </div>`;
+  };
+
+  // What a day's tooltip says next to the value: the date, and how many trips or
+  // charges make it up when the series counts them.
+  const dayTip = (row, key, label) => {
+    const parts = [dayLabel(row.day)];
+    if (key === "distance_km" && row.trips) {
+      parts.push(t(row.trips === 1 ? "{n} trip" : "{n} trips", { n: num(row.trips) }));
+    }
+    if (key === "charge_kwh" && row.charges) {
+      parts.push(t(row.charges === 1 ? "{n} charge" : "{n} charges", { n: num(row.charges) }));
+    }
+    return [`${num(Number(row[key]) || 0, 1)} ${label}`, parts.join(" · ")];
+  };
+
+  function areaChart(rows, { height = 190, key = "distance_km", label = "km" } = {}) {
+    if (!rows.length) return `<div class="empty">${t("No data in this period.")}</div>`;
+    const width = chartWidth(), padTop = 10, padBottom = 24;
+    const scale = niceScale(Math.max(...rows.map((row) => Number(row[key]) || 0)));
+    const step = rows.length > 1 ? (width - PAD_LEFT - PAD_RIGHT) / (rows.length - 1) : 0;
+    const x = (index) => PAD_LEFT + index * step;
+    const y = (value) => height - padBottom - (value / scale.top) * (height - padTop - padBottom);
+    const points = rows.map((row, index) => [x(index), y(Number(row[key]) || 0)]);
+    const line = points.map((point, index) => `${index ? "L" : "M"}${point[0].toFixed(1)},${point[1].toFixed(1)}`).join(" ");
+    const area = `${line} L${points[points.length - 1][0].toFixed(1)},${height - padBottom} L${PAD_LEFT},${height - padBottom} Z`;
+    return hoverable(`
       <svg viewBox="0 0 ${width} ${height}" class="chart" role="img" aria-label="${esc(t("{label} over time", { label }))}">
         <defs>
           <linearGradient id="fill" x1="0" y1="0" x2="0" y2="1">
@@ -470,40 +520,33 @@
             <stop offset="100%" stop-color="var(--xc-primary)" stop-opacity="0"/>
           </linearGradient>
         </defs>
-        ${grid}
+        ${yAxis(scale, y, width, label)}
         <path d="${area}" fill="url(#fill)"/>
         <path d="${line}" fill="none" stroke="var(--xc-primary)" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
-        <text x="${padX}" y="10" class="axis">${esc(num(max, 0))} ${esc(label)}</text>
-        ${ticks}
-      </svg>`;
+        ${dayAxis(rows, x, height)}
+      </svg>`, { width, height, points, tip: (index) => dayTip(rows[index], key, label) });
   }
 
-  function barChart(rows, { height = 150, key = "charge_kwh", label = "kWh" } = {}) {
+  function barChart(rows, { height = 170, key = "charge_kwh", label = "kWh" } = {}) {
     if (!rows.length) return `<div class="empty">${t("No data in this period.")}</div>`;
-    const width = 760, padX = 6, padTop = 14, padBottom = 20;
-    const max = Math.max(...rows.map((row) => Number(row[key]) || 0), 1);
-    const slot = (width - padX * 2) / rows.length;
-    const barWidth = Math.max(2, Math.min(18, slot * 0.62));
+    const width = chartWidth(), padTop = 10, padBottom = 24;
+    const scale = niceScale(Math.max(...rows.map((row) => Number(row[key]) || 0)));
+    const slot = (width - PAD_LEFT - PAD_RIGHT) / rows.length;
+    const barWidth = Math.min(18, slot * 0.62);
+    const x = (index) => PAD_LEFT + index * slot + slot / 2;
+    const y = (value) => height - padBottom - (value / scale.top) * (height - padTop - padBottom);
+    const points = rows.map((row, index) => [x(index), y(Number(row[key]) || 0)]);
     const bars = rows.map((row, index) => {
       const value = Number(row[key]) || 0;
-      const barHeight = (value / max) * (height - padTop - padBottom);
-      const x = padX + index * slot + (slot - barWidth) / 2;
-      const y = height - padBottom - barHeight;
-      return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barWidth.toFixed(1)}" height="${Math.max(barHeight, value > 0 ? 1.5 : 0).toFixed(1)}" rx="2" class="bar"><title>${esc(dayLabel(row.day))}: ${esc(num(value, 1))} ${esc(label)}</title></rect>`;
+      const barHeight = Math.max(height - padBottom - points[index][1], value > 0 ? 1.5 : 0);
+      return `<rect x="${(points[index][0] - barWidth / 2).toFixed(1)}" y="${(height - padBottom - barHeight).toFixed(1)}" width="${barWidth.toFixed(1)}" height="${barHeight.toFixed(1)}" rx="2" class="bar"/>`;
     }).join("");
-    const ticks = [0, Math.floor(rows.length / 2), rows.length - 1]
-      .filter((value, index, list) => list.indexOf(value) === index)
-      .map((index) => {
-        const x = padX + index * slot + slot / 2;
-        return `<text x="${x.toFixed(1)}" y="${height - 4}" class="axis" text-anchor="${index === 0 ? "start" : index === rows.length - 1 ? "end" : "middle"}">${esc(dayLabel(rows[index].day))}</text>`;
-      }).join("");
-    return `
+    return hoverable(`
       <svg viewBox="0 0 ${width} ${height}" class="chart" role="img" aria-label="${esc(t("{label} per day", { label }))}">
-        <line x1="${padX}" y1="${height - padBottom}" x2="${width - padX}" y2="${height - padBottom}" class="grid"/>
+        ${yAxis(scale, y, width, label)}
         ${bars}
-        <text x="${padX}" y="10" class="axis">${esc(num(max, 0))} ${esc(label)}</text>
-        ${ticks}
-      </svg>`;
+        ${dayAxis(rows, x, height)}
+      </svg>`, { width, height, points, bars: true, tip: (index) => dayTip(rows[index], key, label) });
   }
 
   function trackMap(points) {
@@ -538,25 +581,46 @@
       <div class="map-legend"><span><i class="dot start"></i>${t("Start")}</span><span><i class="dot end"></i>${t("End")}</span><span class="muted">${t(points.length === 1 ? "{n} position" : "{n} positions", { n: points.length })}</span></div>`;
   }
 
-  function lineChart(points, { height = 200, valueKey = "power_kw", label = "kW" } = {}) {
+  const clock = (epoch) => new Date(epoch * 1000).toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" });
+
+  // Round local times inside [first, last], at most `limit` of them.
+  const timeTicks = (first, last, limit) => {
+    const minutes = [1, 2, 5, 10, 15, 30, 60, 120, 180, 240, 360, 720, 1440];
+    const step = 60 * (minutes.find((value) => (last - first) / (value * 60) < limit) || 2880);
+    const midnight = new Date(first * 1000).setHours(0, 0, 0, 0) / 1000;
+    const ticks = [];
+    for (let tick = midnight + Math.ceil((first - midnight) / step) * step; tick <= last; tick += step) ticks.push(tick);
+    return ticks;
+  };
+
+  function lineChart(points, { height = 220, valueKey = "power_kw", label = "kW" } = {}) {
     const usable = (points || []).filter((point) =>
       point[valueKey] !== null && point[valueKey] !== undefined
       && Number.isFinite(Number(point[valueKey])));
     if (usable.length < 2) return `<div class="empty">${t("Not enough samples for a curve.")}</div>`;
-    const width = 760, padX = 6, padTop = 16, padBottom = 18;
-    const max = Math.max(...usable.map((point) => Number(point[valueKey])), 1);
-    const step = (width - padX * 2) / (usable.length - 1);
-    const coords = usable.map((point, index) => [
-      padX + index * step,
-      height - padBottom - (Number(point[valueKey]) / max) * (height - padTop - padBottom),
-    ]);
+    const width = chartWidth(), padTop = 10, padBottom = 24;
+    const scale = niceScale(Math.max(...usable.map((point) => Number(point[valueKey]))));
+    // Placed by time, not by rank: samples are not evenly spaced.
+    const first = Number(usable[0].ts), last = Number(usable[usable.length - 1].ts);
+    const x = (ts) => PAD_LEFT + ((ts - first) / Math.max(last - first, 1)) * (width - PAD_LEFT - PAD_RIGHT);
+    const y = (value) => height - padBottom - (Math.max(value, 0) / scale.top) * (height - padTop - padBottom);
+    const coords = usable.map((point) => [x(Number(point.ts)), y(Number(point[valueKey]))]);
     const line = coords.map((point, index) => `${index ? "L" : "M"}${point[0].toFixed(1)},${point[1].toFixed(1)}`).join(" ");
-    return `
+    const ticks = timeTicks(first, last, width < 600 ? 5 : 9).map((tick) =>
+      `<text x="${x(tick).toFixed(1)}" y="${height - 4}" class="axis" text-anchor="middle">${esc(clock(tick))}</text>`).join("");
+    return hoverable(`
       <svg viewBox="0 0 ${width} ${height}" class="chart" role="img" aria-label="${esc(t("{label} curve", { label }))}">
-        <line x1="${padX}" y1="${height - padBottom}" x2="${width - padX}" y2="${height - padBottom}" class="grid"/>
-        <path d="${line}" fill="none" stroke="var(--xc-primary)" stroke-width="2.4" stroke-linejoin="round"/>
-        <text x="${padX}" y="12" class="axis">${esc(num(max, 0))} ${esc(label)}</text>
-      </svg>`;
+        ${yAxis(scale, y, width, label)}
+        <path d="${line}" fill="none" stroke="var(--xc-primary)" stroke-width="2.2" stroke-linejoin="round"/>
+        ${ticks}
+      </svg>`, {
+      width, height, points: coords,
+      tip: (index) => {
+        const point = usable[index];
+        const soc = missing(point.soc) ? "" : ` · ${num(point.soc)}%`;
+        return [`${num(point[valueKey], 1)} ${label}`, `${clock(Number(point.ts))}${soc}`];
+      },
+    });
   }
 
   /* ── small pieces ───────────────────────────────────────── */
@@ -797,6 +861,7 @@
         try { this._map.remove(); } catch (err) { /* already detached */ }
         this._map = null;
       }
+      charts = [];
       const meta = this._meta || {};
       const body = !meta.enabled ? this._disabled()
         : this._detail ? this._detailView()
@@ -1562,7 +1627,75 @@
         </section>`;
     }
 
+    _bindCharts() {
+      const boxes = [...this.shadowRoot.querySelectorAll("[data-chart]")].map((box) => {
+        const chart = charts[Number(box.dataset.chart)];
+        const tip = box.querySelector(".chart-tip");
+        const line = box.querySelector(".cursor");
+        const dot = box.querySelector(".cursor-dot");
+        const bars = box.querySelectorAll(".bar");
+        let current = -1;
+        const hide = () => {
+          bars[current]?.classList.remove("on");
+          current = -1;
+          tip.hidden = true;
+          [line, dot].forEach((element) => element?.setAttribute("visibility", "hidden"));
+        };
+        const show = (index) => {
+          if (index === current) return;
+          bars[current]?.classList.remove("on");
+          current = index;
+          bars[index]?.classList.add("on");
+          const [x, y] = chart.points[index];
+          line?.setAttribute("x1", x);
+          line?.setAttribute("x2", x);
+          dot?.setAttribute("cx", x);
+          dot?.setAttribute("cy", y);
+          [line, dot].forEach((element) => element?.setAttribute("visibility", "visible"));
+          const [value, detail] = chart.tip(index);
+          tip.querySelector("strong").textContent = value;
+          tip.querySelector("span").textContent = detail;
+          tip.hidden = false;
+          // Beside the point, on the side with more room, so it never covers it.
+          const left = (x / chart.width) * box.clientWidth;
+          const wanted = x > chart.width / 2 ? left - tip.offsetWidth - 12 : left + 12;
+          tip.style.left = `${Math.max(0, Math.min(wanted, box.clientWidth - tip.offsetWidth))}px`;
+        };
+        const follow = (event) => {
+          const rect = box.getBoundingClientRect();
+          const x = ((event.clientX - rect.left) / rect.width) * chart.width;
+          let nearest = 0;
+          chart.points.forEach((point, index) => {
+            if (Math.abs(point[0] - x) < Math.abs(chart.points[nearest][0] - x)) nearest = index;
+          });
+          show(nearest);
+        };
+        box.addEventListener("pointermove", follow);
+        box.addEventListener("pointerdown", follow);
+        // A finger that lifts also "leaves": keep what it was pointing at.
+        box.addEventListener("pointerleave", (event) => { if (event.pointerType !== "touch") hide(); });
+        box.addEventListener("blur", hide);
+        box.addEventListener("keydown", (event) => {
+          const end = chart.points.length - 1;
+          const target = {
+            ArrowLeft: current < 0 ? end : Math.max(0, current - 1),
+            ArrowRight: current < 0 ? 0 : Math.min(end, current + 1),
+            Home: 0, End: end,
+          }[event.key];
+          if (event.key === "Escape") hide();
+          if (target === undefined) return;
+          event.preventDefault();
+          show(target);
+        });
+        return { box, hide };
+      });
+      this.shadowRoot.querySelector(".wrap")?.addEventListener("pointerdown", (event) => {
+        boxes.forEach(({ box, hide }) => { if (!box.contains(event.target)) hide(); });
+      });
+    }
+
     _bind() {
+      this._bindCharts();
       this.shadowRoot.querySelectorAll("[data-tab]").forEach((element) => {
         element.addEventListener("click", () => this._selectTab(element.dataset.tab));
       });
@@ -1666,6 +1799,17 @@
     .chart .grid { stroke: var(--xc-border); stroke-width: 1; }
     .chart .axis { fill: var(--xc-muted); font-size: 11px; }
     .chart .bar { fill: var(--xc-primary); opacity: .85; }
+    .chart .bar.on { opacity: 1; stroke: var(--xc-fg); stroke-width: 1; }
+    .chart .cursor { stroke: var(--xc-muted); stroke-width: 1; }
+    .chart .cursor-dot { fill: var(--xc-primary); stroke: var(--xc-card); stroke-width: 2; }
+    .chart-box { position: relative; touch-action: pan-y; border-radius: 8px; }
+    .chart-box:focus { outline: none; }
+    .chart-box:focus-visible { outline: 2px solid var(--xc-primary); outline-offset: 4px; }
+    .chart-tip { position: absolute; top: 4px; pointer-events: none; white-space: nowrap; padding: 6px 10px;
+      background: var(--xc-card); border: 1px solid var(--xc-border); border-radius: 8px; box-shadow: 0 2px 10px rgba(0, 0, 0, .18); }
+    .chart-tip[hidden] { display: none; }
+    .chart-tip strong { display: block; font-size: 14px; }
+    .chart-tip span { display: block; font-size: 12px; color: var(--xc-muted); }
     .chart .start { fill: #16a34a; }
     .chart .end { fill: #dc2626; }
     .row { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 14px;
