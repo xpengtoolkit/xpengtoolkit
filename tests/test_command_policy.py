@@ -191,17 +191,22 @@ def _run(coro):
 
 
 class TestPolicyArithmetic(unittest.TestCase):
-    def test_absent_options_mean_full(self):
-        """An install that predates the option must behave exactly as before."""
+    def test_absent_options_mean_full_except_power_on(self):
+        """An install that predates the option must behave as before, but the
+        new Power on (remote start) group is opt-in only (issue #66)."""
         p = policy.CommandPolicy.from_options(None)
         self.assertEqual(p.mode, policy.PRESET_FULL)
         for group in policy.ALL_GROUPS:
-            self.assertTrue(p.allows(group), group)
+            if group == policy.GROUP_IGNITION:
+                self.assertFalse(p.allows(group), group)
+            else:
+                self.assertTrue(p.allows(group), group)
         self.assertTrue(p.can_wake())
 
         # Same for an options dict that simply lacks the keys.
         p2 = policy.CommandPolicy.from_options({"scan_interval": 60})
         self.assertEqual(p2.mode, policy.PRESET_FULL)
+        self.assertFalse(p2.allows(policy.GROUP_IGNITION))
 
     def test_unknown_permission_becomes_full_not_disabled(self):
         """Guessing 'disabled' would silently stop a car charging."""
@@ -210,10 +215,12 @@ class TestPolicyArithmetic(unittest.TestCase):
         self.assertEqual(groups["charging"], policy.PERM_FULL)
 
     def test_partial_map_is_completed_with_full(self):
-        """A group added in a later version must not default to off."""
+        """A group added in a later version must not default to off, except
+        Power on, which is deliberately opt-in."""
         groups = policy.normalize_groups({"access": policy.PERM_DISABLED})
         self.assertEqual(groups["access"], policy.PERM_DISABLED)
         self.assertEqual(groups["comfort"], policy.PERM_FULL)
+        self.assertEqual(groups[policy.GROUP_IGNITION], policy.PERM_DISABLED)
 
     def test_presets_cover_every_group(self):
         for name, table in policy.PRESETS.items():
@@ -293,10 +300,31 @@ class TestPolicyArithmetic(unittest.TestCase):
         existing_partial = policy.CommandPolicy.from_options({"scan_interval": 60})
         self.assertEqual(existing_partial.mode, policy.PRESET_FULL)
 
-    def test_full_is_everything(self):
+    def test_full_is_everything_except_power_on(self):
         p = policy.CommandPolicy.from_preset(policy.PRESET_FULL)
         for group in policy.ALL_GROUPS:
-            self.assertEqual(p.permission(group), policy.PERM_FULL, group)
+            expected = (
+                policy.PERM_DISABLED
+                if group == policy.GROUP_IGNITION
+                else policy.PERM_FULL
+            )
+            self.assertEqual(p.permission(group), expected, group)
+        self.assertFalse(p.allows(policy.GROUP_IGNITION))
+
+    def test_power_on_is_opt_in_in_every_preset_and_for_unset_options(self):
+        for preset in policy.SELECTABLE_PRESETS:
+            p = policy.CommandPolicy.from_preset(preset)
+            self.assertFalse(p.allows(policy.GROUP_IGNITION), preset)
+        for value in (None, "nonsense"):
+            groups = policy.normalize_groups({policy.GROUP_IGNITION: value})
+            self.assertEqual(groups[policy.GROUP_IGNITION], policy.PERM_DISABLED)
+        # Explicit opt-in through Custom is the only way in.
+        p = policy.CommandPolicy(
+            groups=policy.normalize_groups({policy.GROUP_IGNITION: policy.PERM_FULL})
+        )
+        self.assertTrue(p.allows(policy.GROUP_IGNITION))
+        self.assertTrue(p.allows(policy.GROUP_ACCESS))
+        self.assertEqual(p.mode, policy.PRESET_CUSTOM)
 
     def test_read_only_exposes_but_refuses(self):
         p = policy.CommandPolicy(

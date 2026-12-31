@@ -218,6 +218,7 @@
           "charging": "Laden",
           "securing": "Sichernde Aktionen",
           "access": "Zugriffsaktionen",
+          "ignition": "Einschalten (Fernstart)",
           "power": "Zubehörstromversorgung",
           "firmware": "Firmware und OTA",
           "advanced": "Erweiterte und Rohbefehle"
@@ -229,6 +230,7 @@
           "charging": "Laden starten und stoppen, Ladegrenze und beide Klappen des Ladeanschlusses.",
           "securing": "Verriegeln, Fenster schließen, Kofferraum schließen, X-Guard scharf schalten. Diese Aktionen verringern nur den Zugang zum Fahrzeug und können es daher nicht kompromittieren.",
           "access": "Entriegeln, Kofferraum öffnen, Fenster öffnen oder lüften, X-Guard entschärfen. Das ist die Gruppe, die das Fahrzeug übergibt.",
+          "ignition": "Entsperrt das Fahrzeug und schaltet es fern ein – etwa zwei Minuten lang fahrbereit. Das ist die Schaltfläche Einschalten / Allumage der App. Der Befehl ist der des offiziellen Handlers unlockAndStart (Dienst 9, cmd_type 6); er ist noch nicht physisch überprüft und in jeder Voreinstellung aus, bis er ausdrücklich aktiviert wird.",
           "power": "Die V2L-Steckdose im Kofferraum und ihr automatischer Abschalt-Timer.",
           "firmware": "Automatische OTA-Upgrades auslösen, abbrechen und aktivieren sowie Upgrade-Rückmeldungen senden.",
           "advanced": "send_raw_mqtt plus X-Combo-Szenen. Rohbefehle können jede andere Gruppe ausdrücken, einschließlich Entriegeln, und Szenen sind undurchsichtige serverseitige Programme - belasse diese bei Full access, außer du weißt, warum."
@@ -582,6 +584,9 @@
       },
       "wake_vehicle": {
         "name": "Fahrzeug aufwecken"
+      },
+      "power_on": {
+        "name": "Einschalten"
       },
       "query_xguard": {
         "name": "X-Guard abfragen"

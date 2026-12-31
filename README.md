@@ -1168,7 +1168,7 @@ and what it does *not* protect against - is in
 | **Read only** | Status and queries only - nothing that actuates the car. |
 | **Safe** | The above, plus comfort and climate, lights, and the *securing* actions: locking, closing windows and the trunk, arming X-Guard. |
 | **Safe Plus** *(default)* | Safe, plus charging (start/stop, charge limit, both port doors) and the V2L outlet. This is what a new install starts at: the car can be watched, pre-conditioned and charged, but not unlocked, opened, re-flashed or commanded raw. |
-| **Full access** | Everything: unlocking, opening the trunk or windows, disarming X-Guard, firmware/OTA and raw commands. What the integration always did before this option existed. |
+| **Full access** | Every group except Power on (remote start): unlocking, opening the trunk or windows, disarming X-Guard, firmware/OTA and raw commands. What the integration always did before this option existed. Power on is never implied by a preset; enable it through Custom. |
 
 Groups are split by **what an action does to the car**, not by subsystem. That is
 why the door lock, the windows, the trunk and X-Guard each appear twice: locking,
@@ -1177,8 +1177,11 @@ unlocking, opening and disarming hand the car over. A "Safe" install can therefo
 lock itself, and a leaked token still cannot open the doors.
 
 The groups are: queries and data; comfort and climate; lights and alerts; charging;
-securing actions; access actions; accessory power; firmware and OTA; and advanced and raw
-commands. [docs/COMMAND_PERMISSIONS.md](docs/COMMAND_PERMISSIONS.md#capability-groups)
+securing actions; access actions; power on (remote start); accessory power; firmware and
+OTA; and advanced and raw commands. **Power on** is the app's Digital Key button (French
+*Allumage*) that unlocks the car and starts it; its command is not physically verified
+yet, so it is off in every preset and must be enabled explicitly through Custom.
+[docs/COMMAND_PERMISSIONS.md](docs/COMMAND_PERMISSIONS.md#capability-groups)
 lists which services and entities fall in each - the table there is generated from the
 code and a test fails if the two disagree.
 

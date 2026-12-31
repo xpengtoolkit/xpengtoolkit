@@ -136,6 +136,7 @@ ENGLISH_ENTITY_NAMES: dict[str, dict[str, str]] = {
         "vent_windows": "Vent windows",
         "force_update": "Force update",
         "wake_vehicle": "Wake vehicle",
+        "power_on": "Power on",
         "query_xguard": "Query X-Guard",
         "open_trunk": "Open trunk",
         "close_trunk": "Close trunk",

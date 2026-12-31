@@ -17,6 +17,7 @@ from .command_policy import (
     ACTION_WAKE,
     GROUP_ACCESS,
     GROUP_CHARGING,
+    GROUP_IGNITION,
     GROUP_LIGHTS,
     GROUP_QUERIES,
     GROUP_SECURING,
@@ -107,6 +108,20 @@ async def async_setup_entry(
             service_type=19,
             msg_content={"cmd_type": 2},
             msg_type=2,
+        ),
+        # The app's Digital Key "Power on" / "Allumage" button (issue #66):
+        # the official Android handler calls it unlockAndStart - service 9,
+        # cmd_type 6, cmd_value omitted/default. It unlocks the car and starts
+        # it for about two minutes, so it lives in its own opt-in group that
+        # no preset includes; no physical verification is recorded yet.
+        XPengCommandButton(
+            coordinator,
+            mqtt_client,
+            key="power_on",
+            group=GROUP_IGNITION,
+            icon="mdi:power",
+            service_type=9,
+            msg_content={"cmd_type": 6},
         ),
         XPengCommandButton(
             coordinator,

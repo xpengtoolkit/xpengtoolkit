@@ -218,6 +218,7 @@
           "charging": "Nabíjanie",
           "securing": "Zabezpečovacie akcie",
           "access": "Prístupové akcie",
+          "ignition": "Zapnúť (vzdialené štartovanie)",
           "power": "Napájanie príslušenstva",
           "firmware": "Firmvér a OTA",
           "advanced": "Pokročilé a surové príkazy"
@@ -229,6 +230,7 @@
           "charging": "Spustenie a zastavenie nabíjania, limit nabitia a obe krytky nabíjacích portov.",
           "securing": "Zamknúť, zavrieť okná, zavrieť kufor, aktivovať X-Guard. Tieto akcie prístup k autu iba obmedzujú, takže ho nemôžu ohroziť.",
           "access": "Odomknúť, otvoriť kufor, otvoriť alebo vyvetrať okná, deaktivovať X-Guard. Toto je skupina, ktorá auto sprístupňuje.",
+          "ignition": "Odomkne vozidlo a na diaľku ho zapne, pripravené na jazdu približne dve minúty. Je to tlačidlo Zapnúť / Allumage v aplikácii. Príkaz je z oficiálneho handlera unlockAndStart (služba 9, cmd_type 6); zatiaľ nebol fyzicky overený a v každej predvoľbe je vypnutý, kým sa nezvolí.",
           "power": "V2L zásuvka v kufri a jej časovač automatického vypnutia.",
           "firmware": "Spustiť, zrušiť a povoliť automatické aktualizácie OTA a odoslať spätnú väzbu aktualizácie.",
           "advanced": "send_raw_mqtt a scény X-Combo. Surové príkazy dokážu vyjadriť akúkoľvek inú skupinu vrátane odomknutia a scény sú nepriehľadné programy na strane servera – ponechaj na Full access, pokiaľ presne nevieš prečo to meniť."
@@ -582,6 +584,9 @@
       },
       "wake_vehicle": {
         "name": "Prebudiť vozidlo"
+      },
+      "power_on": {
+        "name": "Zapnúť"
       },
       "query_xguard": {
         "name": "Dopyt na X-Guard"

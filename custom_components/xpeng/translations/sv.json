@@ -218,6 +218,7 @@
           "charging": "Laddning",
           "securing": "Säkrande åtgärder",
           "access": "Åtkomståtgärder",
+          "ignition": "Slå på (fjärrstart)",
           "power": "Tillbehörsström",
           "firmware": "Firmware och OTA",
           "advanced": "Avancerade och råa kommandon"
@@ -229,6 +230,7 @@
           "charging": "Starta och stoppa laddning, laddningsgräns och båda laddportsluckorna.",
           "securing": "Lås, stäng fönster, stäng bagageutrymmet, aktivera X-Guard. Dessa minskar bara åtkomsten till bilen, så de kan inte äventyra den.",
           "access": "Lås upp, öppna bagageutrymmet, öppna eller vädra fönstren, avaktivera X-Guard. Det här är gruppen som lämnar över bilen.",
+          "ignition": "Låser upp bilen och slår på den på distans, klar att köra i ungefär två minuter. Det är appens Slå på / Allumage-knapp. Kommandot är den officiella handlerns unlockAndStart (tjänst 9, cmd_type 6); det är ännu inte fysiskt verifierat och är av i varje förinställning tills det väljs.",
           "power": "V2L-uttaget i bagageutrymmet och dess timer för automatisk avstängning.",
           "firmware": "Starta, avbryta och aktivera automatiska OTA-uppgraderingar samt skicka uppgraderingsåterkoppling.",
           "advanced": "send_raw_mqtt plus X-Combo-scener. Råa kommandon kan uttrycka vilken annan grupp som helst, inklusive upplåsning, och scener är ogenomskinliga program på serversidan – håll dessa på Full access om du inte vet varför."
@@ -582,6 +584,9 @@
       },
       "wake_vehicle": {
         "name": "Väck fordonet"
+      },
+      "power_on": {
+        "name": "Slå på"
       },
       "query_xguard": {
         "name": "Fråga X-Guard"

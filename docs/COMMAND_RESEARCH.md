@@ -119,6 +119,12 @@ All simple rows use message type 2. Values describe the app handler and do not e
 | updateIntelligentChargeSchedule | compound |  |  |
 | wakeUpXPU | compound |  |  |
 
+`unlockAndStart` (the app's Digital Key **Power on** / *Allumage* button) is now exposed as
+the opt-in **Power on** button in its own `ignition` capability group (issue #66): service 9,
+`cmd_type=6`, `cmd_value` omitted as in the handler. It unlocks the car and starts it for
+about two minutes; the command is not physically verified yet, so the group is disabled in
+every preset and for entries without an explicit setting.
+
 ## Capability and visibility rules
 
 The integration keeps software capabilities, allowlisted `myVehicles.function` hardware booleans, and model flags separate. The read-only model overlay is POST `/ocm/app/config/get` with `biz=app`, `module=onlineVehicle`, vehicle identity and model codes. The cloud overlay wins over explicit 3.12.0 model facts. Missing fields remain unknown.
