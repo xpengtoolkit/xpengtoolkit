@@ -96,37 +96,54 @@ STATUS_HEADER = [
 ]
 
 
-def export_zip() -> bytes:
-    """One 90-minute charge and one 20-minute drive, at the real 1 Hz."""
+def export_zip(
+    *,
+    vin: str = VIN,
+    power_seconds: int = 5400,
+    operation_seconds: int = 1200,
+    one_status_vin: str | None = None,
+    comment: bytes | None = None,
+) -> bytes:
+    """One 90-minute charge and one 20-minute drive, at the real 1 Hz.
+
+    The keyword arguments build the variants the importer has to tell apart:
+    a foreign VIN, a VIN that appears only in the status archive, a prefix of a
+    session (shorter power/operation spans), or byte-different same content.
+    """
     power = io.StringIO()
     writer = csv.writer(power)
     writer.writerow(POWER_HEADER)
-    for offset in range(0, 5400, 5):  # charge 10:00-11:30 at 7 kW
+    for offset in range(0, power_seconds, 5):  # charge 10:00-11:30 at 7 kW
         soc = 40 + 10 * offset / 5400
-        writer.writerow([START + offset, VIN, "F30", 400, -18, 7.0,
+        writer.writerow([START + offset, vin, "F30", 400, -18, 7.0,
                          round(soc, 1), 25, 24, 300])
     for offset in range(0, 1200, 5):  # drive 12:00-12:20, 15 A out of the pack
-        writer.writerow([START + 7200 + offset, VIN, "F30", 400, 15, 0.0,
+        writer.writerow([START + 7200 + offset, vin, "F30", 400, 15, 0.0,
                          50, 25, 24, 250])
 
     operation = io.StringIO()
     writer = csv.writer(operation)
     writer.writerow(OPERATION_HEADER)
-    for offset in range(0, 1200, 5):
-        writer.writerow([START + 7200 + offset, VIN, 50,
+    for offset in range(0, operation_seconds, 5):
+        writer.writerow([START + 7200 + offset, vin, 50,
                          1000 + offset * 50 / 3600, 1, 1.5, -0.8, 30])
 
     status = io.StringIO()
     writer = csv.writer(status)
     writer.writerow(STATUS_HEADER)
-    for offset in range(0, 5400, 60):
-        writer.writerow([START + offset, VIN, 250, 251, 252, 253])
+    for index, offset in enumerate(range(0, 5400, 60)):
+        row_vin = vin
+        if one_status_vin is not None and index == 0:
+            row_vin = one_status_vin
+        writer.writerow([START + offset, row_vin, 250, 251, 252, 253])
 
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
         archive.writestr("export_20261101_driving_power_energy_di.csv", power.getvalue())
         archive.writestr("export_20261101_driving_operation_di.csv", operation.getvalue())
         archive.writestr("export_20261101_driving_status_di.csv", status.getvalue())
+        if comment is not None:
+            archive.comment = comment
     return buffer.getvalue()
 
 
@@ -287,6 +304,59 @@ class ImportTest(unittest.TestCase):
             history = store.imports_recent(conn)
         self.assertEqual(len(history), 1)
         self.assertIsNotNone(history[0]["error"])
+
+
+class VinValidationTest(unittest.TestCase):
+    """Issue #68: an archive is written only for the car it actually names."""
+
+    OTHER = "L1NNSGHA3SB800784"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store_path = f"{self.tmp.name}/cardata.db"
+        self.zip_path = f"{self.tmp.name}/export.zip"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _import(self, data: bytes):
+        with open(self.zip_path, "wb") as handle:
+            handle.write(data)
+        return importer.import_zip(
+            self.zip_path, store_path=self.store_path, vin=VIN, tz=timezone.utc
+        )
+
+    def _nothing_written(self, result):
+        with store.opened(self.store_path) as conn:
+            self.assertEqual(store.trips_between(conn, VIN, 0, 2**40), [])
+            self.assertEqual(store.charges_between(conn, VIN, 0, 2**40), [])
+            self.assertEqual(store.export_sample_count(conn, VIN), 0)
+            self.assertFalse(store.import_seen(conn, result["digest"]))
+            history = store.imports_recent(conn)
+        self.assertEqual(len(history), 1)
+        self.assertIn("another vehicle", history[0]["error"])
+
+    def test_a_zip_for_another_vehicle_is_rejected_before_writing(self):
+        result = self._import(export_zip(vin=self.OTHER))
+        self.assertIn("another vehicle", result["error"])
+        self._nothing_written(result)
+
+    def test_a_foreign_vin_only_in_the_status_archive_is_still_rejected(self):
+        # Trips and charges come from the two session datasets and all name the
+        # destination VIN; only one status archive row names the other car.
+        result = self._import(export_zip(one_status_vin=self.OTHER))
+        self.assertIn("another vehicle", result["error"])
+        self._nothing_written(result)
+
+    def test_a_masked_source_vin_matching_the_destination_is_accepted(self):
+        masked = VIN[:3] + "****" + VIN[7:]
+        result = self._import(export_zip(vin=masked))
+        self.assertIsNone(result["error"])
+        self.assertEqual(result["trips"], 1)
+        self.assertEqual(result["charges"], 1)
+        with store.opened(self.store_path) as conn:
+            trips = store.trips_between(conn, VIN, 0, 2**40)
+            self.assertEqual(len(trips), 1)
 
 
 class ExportDateTest(unittest.TestCase):

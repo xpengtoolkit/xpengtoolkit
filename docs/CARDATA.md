@@ -146,7 +146,10 @@ The Google Drive Backup add-on keeps Home Assistant backups, not arbitrary
 files, so it is not the bridge to use here. The watched folder is deliberately
 just a path: rclone, a desktop sync client, Samba or `scp` all work.
 
-**What is imported.** The full archive plus the two session tables:
+**What is imported.** Only an archive whose driving datasets all name this car's
+VIN (or a masked VIN that matches it) is written; a foreign or mixed-VIN archive
+is refused before anything is stored and the attempt is recorded as failed. The
+full archive plus the two session tables:
 
 * **Every remaining signal**, at one row per minute per dataset
   (`driving_operation`, `driving_power_energy`, `driving_status`), kept as the

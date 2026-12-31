@@ -16,7 +16,7 @@ Modules:
     archive     - every column of all three datasets at one row per minute
 """
 
-from .archive import iter_archive_samples, parse_archive
+from .archive import export_vins, iter_archive_samples, parse_archive
 from .parse import ChargingSession, parse_export, parse_export_bytes
 from .trips import Trip, parse_trips, parse_trips_bytes
 
@@ -29,4 +29,5 @@ __all__ = [
     "parse_trips_bytes",
     "iter_archive_samples",
     "parse_archive",
+    "export_vins",
 ]

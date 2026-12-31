@@ -83,3 +83,43 @@ def parse_archive(path: str, cutoff: int | None = None):
 def archive_row_count(path: str, cutoff: int | None = None) -> int:
     """Cheap count for tests and for a dry run."""
     return sum(1 for _ in parse_archive(path, cutoff))
+
+
+def export_vins(path: str) -> set[str]:
+    """Every source VIN in the export's three driving datasets (issue #68).
+
+    The importer may write an archive's rows under a vehicle only when every
+    row names that car. This reads only the ``vin`` column of each member, not
+    the session parsers, so a VIN that appears in one dataset (the status
+    archive for example) is still seen. Returns the distinct non-empty VINs;
+    raises ``ValueError`` when there is no driving dataset, a member has no
+    ``vin`` column, or a row has no VIN - an archive that cannot be tied to a
+    car is not assumed to belong to the selected one.
+    """
+    vins: set[str] = set()
+    found = False
+    with zipfile.ZipFile(path) as source:
+        for marker in DATASETS:
+            for info in _members(source, marker):
+                found = True
+                with source.open(info) as handle:
+                    reader = csv.reader(
+                        io.TextIOWrapper(handle, "utf-8-sig", errors="replace")
+                    )
+                    header = next(reader, None)
+                    if not header:
+                        continue
+                    names = [name.strip().lower() for name in header]
+                    if "vin" not in names:
+                        raise ValueError(f"{info.filename} has no vin column")
+                    index = names.index("vin")
+                    for row in reader:
+                        value = row[index].strip() if index < len(row) else ""
+                        if not value:
+                            raise ValueError(f"{info.filename} has a row with no VIN")
+                        vins.add(value)
+    if not found:
+        raise ValueError("the export has no driving dataset")
+    if not vins:
+        raise ValueError("the export has no VIN to verify")
+    return vins

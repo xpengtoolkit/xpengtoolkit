@@ -42,7 +42,7 @@ from . import (
     cardata_gps,
     cardata_store,
 )
-from .cardata_export import parse_archive, parse_export, parse_trips
+from .cardata_export import export_vins, parse_archive, parse_export, parse_trips
 from .cardata_export.isotime import parse_iso
 
 _LOGGER = logging.getLogger(__name__)
@@ -107,6 +107,29 @@ def export_date(filename: str, tz: timezone) -> date | None:
 def _epoch(value: str | None) -> int | None:
     stamp = parse_iso(value)
     return int(stamp.timestamp()) if stamp is not None else None
+
+
+def _mask_vin(vin: str) -> str:
+    """A VIN for an error message: at most the first 11 characters shown."""
+    return vin[:11] + "*" * max(0, len(vin) - 11)
+
+
+def _vin_matches(source: str, destination: str) -> bool:
+    """Whether an export VIN identifies the destination car (issue #68).
+
+    Case-insensitive. A masked export VIN (``*`` or ``?`` at its hidden
+    positions) matches when every visible character agrees with the
+    destination; a full VIN has to be equal. Empty or different-length values
+    never match.
+    """
+    source = source.strip().upper()
+    destination = destination.strip().upper()
+    if not source or not destination or len(source) != len(destination):
+        return False
+    return all(
+        have == want or have in "*?"
+        for have, want in zip(source, destination)
+    )
 
 
 def trip_row(trip, vin: str) -> dict[str, Any] | None:
@@ -276,6 +299,21 @@ def import_zip(
                 result["seconds"] = round(time.time() - started, 2)
                 result["duplicate_of"] = filename
                 return result
+        # Issue #68: every driving dataset has to name this car. The check
+        # runs before any row is written (and before a successful import
+        # receipt is recorded), so a mixed or foreign archive cannot put
+        # another vehicle's trips, charges or samples under this VIN.
+        source_vins = export_vins(path)
+        mismatched = sorted(
+            value for value in source_vins if not _vin_matches(value, vin)
+        )
+        if mismatched:
+            raise ValueError(
+                "the export belongs to another vehicle ("
+                + ", ".join(_mask_vin(value) for value in mismatched)
+                + "), not " + _mask_vin(vin)
+                + "; refusing to import it for this vehicle"
+            )
         trips = parse_trips(path)
         charges = parse_export(path)
     except Exception as err:  # noqa: BLE001 - a bad file is a recorded failure
