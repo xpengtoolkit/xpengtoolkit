@@ -42,7 +42,7 @@ artifacts of reading the state too early:
 | Seat | `cmd_type` | Heat (`cmd_value 1`) | Ventilation (`cmd_value 2`) |
 |---|---|---|---|
 | Driver | `1` | measured, levels 0–3 | measured, levels 0–3 |
-| Passenger | `0`, or `2` on FJ/FF (see below) | measured, levels 0–3 | measured, levels 0–3 |
+| Passenger | `0`, or `2` on FJ/FF/EA (see below) | measured, levels 0–3 | measured, levels 0–3 |
 | **Left rear** (behind the passenger, RHD) | **`3`** | **measured, levels 0–3** | **measured on a G9**, levels 0–3 — a G6 has no hardware |
 | **Right rear** (behind the driver) | **`4`** | **measured, levels 0–3** | `cmd_value 2` — inferred from the left, not separately measured |
 | Third row (6-seat models) | ? | fields exist (`trd_row_*_seat_heat`), unmeasured | — |
@@ -52,7 +52,7 @@ Seats that responded to nothing, and must not be used:
 
 | `cmd_type` | Result |
 |---|---|
-| `2` | accepted (`code 200`), and the front-passenger field moved 46 s after the send. **This is the front passenger seat on FJ and FF** — see below; on the cars in the matrix above the front seats are `0`/`1`. |
+| `2` | accepted (`code 200`), and the front-passenger field moved 46 s after the send. **This is the front passenger seat on FJ, FF and EA** — see below; on the cars in the matrix above the front seats are `0`/`1`. |
 | `5` | rejected: `code 13023`, no state content. |
 
 **Left/right is the car's own naming, not the app's.** The app's car-picture screen
@@ -72,13 +72,14 @@ this list.
 
 ### The front passenger's `cmd_type` is model-specific
 
-The matrix above is the reference G6. Two vehicle types address the front
+The matrix above is the reference G6. Three vehicle types address the front
 passenger seat as `cmd_type 2` instead:
 
 | Type | Car | Evidence |
 |---|---|---|
 | `FJ` | P7+ | the app's own encoding, recorded when the front seats were re-measured |
 | `FF` | G6 Facelift | issue #38, 2026-12-09: `cmd_type 0` refused with `code 8` for both the level and ventilation; `cmd_type 2, mode 1, cmd_value 1` answered `code 200`, reported `passenger_seat_heat: 1`, and physically heated the seat to Heat 1 |
+| `EA` | G9 | issue #64, 2026-12-27/28: `cmd_type 0` refused with `code 8` ("Nicht unterstützt für dieses Fahrzeug") for both the off-first step and the level command; `cmd_type 2` heated the front passenger seat from Home Assistant, with the seat empty and the climate off. The car declares `passenger_seat_heat` supported (`isSupportSeatFrontHeat: true`), and the official app heats the same seat |
 
 The reporter's capability dump rules out missing hardware — `PASSENGER_SEAT_HEAT`
 and `PASSENGER_SEAT_WIND` are `true`, `isSupportSeatFrontHeat`/`Wind` are `true`,

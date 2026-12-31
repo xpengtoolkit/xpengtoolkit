@@ -91,22 +91,22 @@ class SeatPublication(unittest.IsolatedAsyncioTestCase):
         return entity, calls
 
     async def test_passenger_mapping_uses_the_model_at_send_time(self):
-        # FJ (P7+) and FF (G6 Facelift, issue #38) address the front passenger
-        # seat as cmd_type 2; every other measured car uses 0.
-        for model in ("FJ", "FF", "ff", "EA", "UNKNOWN", None):
+        # FJ (P7+), FF (G6 Facelift, issue #38) and EA (G9, issue #64) address
+        # the front passenger seat as cmd_type 2; every other measured car uses 0.
+        for model in ("FJ", "FF", "ff", "EA", "ea", "UNKNOWN", None):
             for position in (0, 1, 3, 4):
                 with self.subTest(model=model, position=position):
                     seat, calls = self.seat([True], position=position)
                     # The real startup discovers the model after construction.
                     seat.coordinator.vehicle_type_code = model
                     await seat.async_select_option("Off")
-                    remapped = str(model or "").strip().upper() in ("FJ", "FF")
+                    remapped = str(model or "").strip().upper() in ("FJ", "FF", "EA")
                     expected = 2 if remapped and position == 0 else position
                     self.assertEqual(calls[0][2]["cmd_type"], expected)
 
     async def test_the_remapped_off_first_and_level_share_the_position(self):
         """Both steps of a level change use the same (remapped) cmd_type."""
-        for model in ("FJ", "FF"):
+        for model in ("FJ", "FF", "EA"):
             with self.subTest(model=model):
                 seat, calls = self.seat([True, True], position=0)
                 seat.coordinator.vehicle_type_code = model

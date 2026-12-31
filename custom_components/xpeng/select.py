@@ -208,9 +208,14 @@ class XPengSeatSelect(XPengEntity, SelectEntity):
     #: true`, `isSupportSeatFrontHeat`/`Wind: true`), so this is an encoding
     #: difference, not a missing feature.
     #:
+    #: EA (G9) on 2026-12-27/28 (issue #64): `cmd_type 0` was refused with
+    #: `code 8` for both the off-first step and the level command, while
+    #: `cmd_type 2, mode 1, cmd_value 1` heated the front passenger seat - seat
+    #: empty, climate off, and reported working on the car.
+    #:
     #: Only measured types are listed; every other car keeps `cmd_type 0`, which
     #: is what the reference G6 and the rest of the matrix use.
-    PASSENGER_CMD_TYPE_BY_VEHICLE_TYPE: dict[str, int] = {"FJ": 2, "FF": 2}
+    PASSENGER_CMD_TYPE_BY_VEHICLE_TYPE: dict[str, int] = {"FJ": 2, "FF": 2, "EA": 2}
 
     def __init__(
         self,
