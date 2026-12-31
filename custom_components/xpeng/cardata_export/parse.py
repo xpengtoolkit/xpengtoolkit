@@ -7,9 +7,13 @@ nowhere. `docs/xpeng-data-export.md` records the file layout; this module
 records what the *values* mean. Four things were measured, and each one is a way
 to get this wrong:
 
-  * **Current is negative into the pack.** Across 186,766 charging samples,
-    `bms_battcurr` was negative 100% of the time. Take the sign at face value
-    and every charge integrates to negative energy.
+  * **Current is negative into the pack, and the sign must be kept.** Across
+    186,766 charging samples of the measured month, `bms_battcurr` was always
+    negative - but a charging window can still contain positive-current
+    intervals (issue #73), which are discharge intervals inside it. Pack energy
+    therefore integrates the signed `-V x I`: a reversal subtracts. Absolute
+    current integrates throughput, not net energy: equal -10 A and +10 A
+    intervals at 400 V add up to zero net, not to their sum.
 
   * **Charging is `ldcu_chrgpwr`, never the sign of the current.** Current also
     goes negative under regenerative braking — it does so in 21% of the
@@ -166,10 +170,16 @@ class PowerSample:
 
     @property
     def pack_power_kw(self) -> float | None:
-        """DC power actually crossing the pack terminals."""
+        """Signed DC power into the pack: positive charging, negative discharge.
+
+        Current is negative into the pack, so negate it (issue #73). The
+        absolute value this used to take measured throughput, and overstated
+        the net cell energy of a charging window that contained a discharge
+        interval.
+        """
         if self.volt is None or self.curr is None:
             return None
-        return self.volt * abs(self.curr) / 1000.0
+        return -self.volt * self.curr / 1000.0
 
 
 @dataclass
@@ -191,7 +201,8 @@ class ChargingSession:
     soc_end: float | None = None
     # What the charger drew, integrated from ldcu_chrgpwr.
     energy_input_kwh: float = 0.0
-    # What reached the cells, integrated from V x |I|.
+    # Net energy into the cells, integrated from the signed pack power
+    # (-V x I). A discharge interval inside a charging window subtracts.
     energy_dc_kwh: float = 0.0
     peak_power_kw: float = 0.0
     mean_power_kw: float = 0.0

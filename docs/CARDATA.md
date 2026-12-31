@@ -166,7 +166,9 @@ full archive plus the two session tables:
 
 The parse rules are the same measured rules
 the EVConduit pipeline uses (current is negative into the pack, charging is
-`ldcu_chrgpwr`, CAN sentinels are absence, gear 4 is Park). Each gets
+`ldcu_chrgpwr`, CAN sentinels are absence, gear 4 is Park). Pack cell energy is
+the signed net `-V × I`: a discharge interval inside a charging window subtracts
+from it, while charger input energy is kept separately (issue #73). Each gets
 `origin = export` and a `export:` id derived from its start instant, so
 re-importing an overlapping rolling window reconciles rather than duplicates:
 for one car, two sessions whose intervals overlap are the same event, and the

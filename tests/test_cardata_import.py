@@ -554,6 +554,45 @@ class ReplacementTest(unittest.TestCase):
         self.assertEqual(trips[0]["ended_at"], full_trips[0]["ended_at"])
 
 
+class ExportPackEnergySignTest(unittest.TestCase):
+    """Issue #73: pack energy is the signed net, not absolute-current throughput."""
+
+    def _parse(self, currents):
+        power = io.StringIO()
+        writer = csv.writer(power)
+        writer.writerow(POWER_HEADER)
+        for index, current in enumerate(currents):
+            writer.writerow([
+                START + index * 5, VIN, "F30", 400, current, 7.0, 50, 25, 24, 300,
+            ])
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr(
+                "export_20261101_driving_power_energy_di.csv", power.getvalue()
+            )
+        return package.cardata_export.parse_export_bytes(buffer.getvalue())
+
+    def test_equal_charge_and_discharge_intervals_have_zero_net_cell_energy(self):
+        # 25 samples (120 s of intervals): 60 s charging at -10 A, 60 s
+        # discharging at +10 A, all at 400 V with the charger input still on.
+        currents = [-10 if index < 12 else 10 for index in range(25)]
+        sessions = self._parse(currents)
+        self.assertEqual(len(sessions), 1)
+        session = sessions[0]
+        self.assertAlmostEqual(session.energy_dc_kwh, 0.0, places=6)
+        self.assertGreater(session.energy_input_kwh, 0.2)
+
+    def test_a_discharge_interval_subtracts_from_the_pack_energy(self):
+        # 11 negative samples and 6 positive: 55 s charging, 25 s discharging.
+        # Net 4 kW x 30 s / 3600 = 0.0333 kWh; absolute current would say
+        # 4 kW x 80 s = 0.0889 kWh. Charger input stays an independent 7 kW.
+        sessions = self._parse([-10] * 11 + [10] * 6)
+        self.assertEqual(len(sessions), 1)
+        session = sessions[0]
+        self.assertAlmostEqual(session.energy_dc_kwh, 4.0 * 30 / 3600, places=3)
+        self.assertAlmostEqual(session.energy_input_kwh, 7.0 * 80 / 3600, places=3)
+
+
 class ExportDateTest(unittest.TestCase):
     def test_daily_and_monthly_names(self):
         self.assertEqual(
