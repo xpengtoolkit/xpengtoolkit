@@ -132,10 +132,11 @@ The token is a ~145-byte hex blob embedding an ECDSA signature, made by the phon
 TEE/BLE digital key (`BleDataProcessCompat.createRemoteStartData`) — not a `cmd_value`.
 With it the car replied `code 200` "Succeeded", `driver_door_lock_st` became `0` (unlocked)
 and `remote_start_status` became `1` (ON_IN_2MIN). Without it, `{"cmd_type": 6}` alone is
-ignored (tested the same day). The integration holds only the account/MQTT credentials and
-cannot mint that token, so the action stays unexposed (issue #66). `REMOTE_START_4G` is in
-the vehicle's entitlement list, but the app's remote command still travels with the same
-phone-signed token; no token-free server path is known.
+ignored (tested the same day). The app first required **activating a digital key for the
+account**; the token is signed by that phone key. The integration holds only the
+account/MQTT credentials and cannot mint it, so the action stays unexposed (issue #66).
+`REMOTE_START_4G` is in the vehicle's entitlement list, but the app's remote command still
+travels with the same phone-signed token; no token-free server path is known.
 
 ## Capability and visibility rules
 
