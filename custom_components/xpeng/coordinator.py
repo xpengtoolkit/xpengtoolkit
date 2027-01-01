@@ -13,6 +13,7 @@ import time
 from collections import deque
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.storage import Store
@@ -371,8 +372,12 @@ class XPengDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._last_widget_soc_at: float = 0.0
         self._last_widget_range: float | None = None
         self._last_widget_range_at: float = 0.0
-        # Accumulators for the current local day.
-        _today = datetime.now().date()
+        # Accumulators for the current local day (in Home Assistant's configured
+        # timezone, not the process-local one - issue #86).
+        self._configured_time_zone = getattr(
+            getattr(hass, "config", None), "time_zone", None
+        )
+        _today = self._local_today()
         self.parked_consumption_day: date | None = _today
         self.parked_consumption_kwh: float = 0.0
         self.parked_soc_drop_pct: float = 0.0
@@ -537,6 +542,12 @@ class XPengDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Whether this frame changed the interval drive block (speed, position).
         # Only the activity state reads it; absent means no.
         has_interval_drive = data.pop("has_interval_drive", False)
+        # Whether THIS frame carried its own complete current GPS pair
+        # (issue #76). None means an older caller/test; a partial without its
+        # own interval drive block did not report a position either.
+        has_fresh_position = data.pop("has_fresh_position", None)
+        if has_fresh_position is None and frame_kind == "partial":
+            has_fresh_position = bool(has_interval_drive)
         # For the local recorder: a sample of this frame may carry speed/gear
         # only when the frame itself (or a state it replaced) reported them
         # (#54). A partial without a drive block has nothing to say about them.
@@ -599,7 +610,8 @@ class XPengDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.last_frame_bytes = None
         self.last_frame_mode = frame_mode
         self.last_data_timestamp = datetime.now(timezone.utc)
-        self.gps_fix.observe(data, self.last_data_timestamp.timestamp())
+        self.gps_fix.observe(data, self.last_data_timestamp.timestamp(),
+                             position_reported=has_fresh_position)
         # Before _update_parked_consumption, which reads vehicle_parked; and
         # before the entities are notified, so a transition is logged with the
         # evidence that caused it (issue #3 diagnostics).
@@ -758,11 +770,38 @@ class XPengDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     # ------------------------------------------------------------------
     # Parked consumption estimate
     # ------------------------------------------------------------------
-    @staticmethod
-    def _day_start(day: date) -> datetime:
-        """Local midnight of ``day`` as a timezone-aware datetime."""
-        local_tz = datetime.now().astimezone().tzinfo
-        return datetime(day.year, day.month, day.day, tzinfo=local_tz)
+    def _local_timezone(self):
+        """Home Assistant's configured IANA timezone (issue #86).
+
+        The process timezone can differ from, or have different DST rules than,
+        the household timezone Home Assistant is configured with. Falls back to
+        UTC when no configuration is available (a bare test double), never to
+        the process-local offset.
+        """
+        name = getattr(
+            getattr(getattr(self, "hass", None), "config", None),
+            "time_zone",
+            None,
+        ) or getattr(self, "_configured_time_zone", None)
+        if name:
+            try:
+                return ZoneInfo(str(name))
+            except (ZoneInfoNotFoundError, ValueError, OSError):
+                pass
+        return timezone.utc
+
+    def _local_today(self) -> date:
+        """Today's date in the configured timezone."""
+        return datetime.now(self._local_timezone()).date()
+
+    def _day_start(self, day: date) -> datetime:
+        """Midnight of ``day`` in Home Assistant's configured timezone.
+
+        A ZoneInfo midnight carries the historical offset for that specific
+        date, so a DST transition later that day cannot move it by an hour
+        (issue #86).
+        """
+        return datetime(day.year, day.month, day.day, tzinfo=self._local_timezone())
 
     @callback
     def reset_parked_consumption_daily(self, *_: Any) -> bool:
@@ -771,7 +810,7 @@ class XPengDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         Idempotent — safe to call from both the midnight timer and the
         per-push guard. Returns True only when a rollover actually happened.
         """
-        today = datetime.now().date()
+        today = self._local_today()
         if self.parked_consumption_day == today:
             return False
         if self.parked_consumption_day is not None:
@@ -794,7 +833,7 @@ class XPengDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 day = date.fromisoformat(pc["day"])
             except (ValueError, TypeError):
                 day = None
-        today = datetime.now().date()
+        today = self._local_today()
         if day == today:
             self.parked_consumption_day = day
             self.parked_consumption_kwh = float(pc.get("kwh") or 0.0)
@@ -983,6 +1022,12 @@ class XPengDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             soc = None
 
         now = datetime.now(timezone.utc)
+        local_tz = self._local_timezone()
+        local_today = now.astimezone(local_tz).date()
+        cross_midnight = (
+            self._parked_ref_time is not None
+            and self._parked_ref_time.astimezone(local_tz).date() < local_today
+        )
 
         if parked is False or charging:
             # Leaving the parked-idle window (car about to drive, or plugged
@@ -990,7 +1035,12 @@ class XPengDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # before dropping the reference — the only chance to count an
             # overnight sleep drain if no idle sample arrived in between, but
             # only if it looks like genuine standby drain (see rate check).
-            if not charging and self._parked_ref_soc is not None and soc is not None:
+            if (
+                not charging
+                and self._parked_ref_soc is not None
+                and soc is not None
+                and not cross_midnight
+            ):
                 drain = self._parked_ref_soc - soc
                 if 0.0 < drain and self._plausible_parked_drain(drain, now):
                     self.parked_soc_drop_pct += drain
@@ -1010,6 +1060,18 @@ class XPengDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return
 
         delta = self._parked_ref_soc - soc
+        if delta > 0 and cross_midnight:
+            # Issue #86: the drop spans midnight, so which day(s) it belongs
+            # to is not known. Do not attribute it to today; re-baseline and
+            # let later same-day drops count.
+            _LOGGER.info(
+                "Parked drain (%s): ignoring %.0f%% step across midnight "
+                "(no evidence for a precise day)",
+                source, delta,
+            )
+            self._parked_ref_soc = soc
+            self._parked_ref_time = now
+            return
         if delta <= 0:
             # SOC steady, or rose (measurement noise / BMS recalibration while
             # sitting) — never negative energy; just move the reference.

@@ -221,6 +221,35 @@ def _interval_drive(content: Any) -> Any:
     return interval.get("drive") if isinstance(interval, dict) else None
 
 
+def _coord_valid_false(value: Any) -> bool:
+    """Mirror drive_evidence.coord_valid: only an explicit false is false."""
+    if value is False:
+        return True
+    if value is None:
+        return False
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return value == 0
+    if isinstance(value, str):
+        return value.strip().lower() in ("0", "false", "no", "invalid", "")
+    return False
+
+
+def _fresh_position(content: Any) -> bool:
+    """Whether THIS frame carries a complete, usable, current GPS pair.
+
+    Issue #76: a merged partial still carries the baseline's interval.drive.
+    Freshness has to come from the frame's own content, not from that merge.
+    """
+    drive = _interval_drive(content)
+    if not isinstance(drive, dict):
+        return False
+    if drive.get("latitude") is None or drive.get("longitude") is None:
+        return False
+    if _coord_valid_false(drive.get("coordValid")):
+        return False
+    return True
+
+
 class XPengMQTTClient:
     """Single persistent MQTT connection to the XPENG broker.
 
@@ -1532,6 +1561,9 @@ class XPengMQTTClient:
                     "has_drive_data": bool(instant.get("drive")),
                     # A full state reports its interval drive block as fresh.
                     "has_interval_drive": bool(_interval_drive(content)),
+                    # Whether THIS frame carried a complete current GPS pair
+                    # (issue #76) - not the baseline it may be merged with.
+                    "has_fresh_position": _fresh_position(content),
                 }
                 if self._state_callback is None or self._state_callback(vehicle_data) is not False:
                     # Store as last full content for merging with partial responses
@@ -1595,6 +1627,16 @@ class XPengMQTTClient:
                     merged_interval = dict(merged.get("interval", {}))
                     for key, val in content["interval"].items():
                         previous = merged_interval.get(key)
+                        if key == "drive" and isinstance(val, dict):
+                            # Issue #76: a half coordinate update may not be
+                            # combined with the cached half into a pair that
+                            # never existed. Ignore that pair; keep the last
+                            # complete one.
+                            if ("latitude" in val) != ("longitude" in val):
+                                val = {
+                                    k: v for k, v in val.items()
+                                    if k not in ("latitude", "longitude")
+                                }
                         merged_interval[key] = (
                             {**previous, **val}
                             if isinstance(previous, dict) and isinstance(val, dict)
@@ -1671,12 +1713,15 @@ class XPengMQTTClient:
                     ),
                     # See the full-state branch.
                     "has_drive_data": bool(instant.get("drive")),
-                    # Whether THIS frame changed the interval drive block. The
-                    # car's speed as it sets off in code 3 comes only this way:
-                    # in partials with an empty instant and a new interval.
-                    "has_interval_drive": (
-                        _interval_drive(merged) != _interval_drive(baseline)
-                    ),
+                    # Whether THIS frame reported its own interval drive
+                    # block. The car's speed as it sets off in code 3 comes
+                    # only this way: in partials with an empty instant and a
+                    # new interval. Same-coordinate genuine samples count too
+                    # (issue #76), so this is "carried", not "changed".
+                    "has_interval_drive": bool(_interval_drive(content)),
+                    # Whether THIS frame carried a complete current GPS pair,
+                    # not the one inherited from the baseline (issue #76).
+                    "has_fresh_position": _fresh_position(content),
                 }
                 # A partial can carry the stale snapshot's charge too, so the
                 # same acceptance test applies: a refused state must not stamp

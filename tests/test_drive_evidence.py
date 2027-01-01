@@ -255,6 +255,72 @@ class TheFixTracker(unittest.TestCase):
         self.assertEqual(tracker.position, (-32.1, 152.5))
         self.assertEqual(tracker.age_seconds(1100.0), 100.0)
 
+    def test_an_energy_only_partial_does_not_refresh_the_cached_fix(self):
+        # Issue #76 reproduction: the merged partial carries the baseline's
+        # coordinates but no position of its own.
+        original = {
+            "msg_content": {
+                "interval": {"drive": {
+                    "latitude": 10.0, "longitude": 20.0, "coordValid": True,
+                }},
+                "instant": {"charge": {"soc": 30}},
+            }
+        }
+        merged = {
+            "msg_content": {
+                "interval": original["msg_content"]["interval"],
+                "instant": {"charge": {"soc": 31}},
+            },
+            "has_drive_data": False, "has_interval_drive": False,
+            "frame_kind": "partial",
+        }
+        tracker = evidence.FixTracker()
+        tracker.observe(original, 1000)
+        self.assertEqual(tracker.age_seconds(1100), 100)
+        tracker.observe(evidence.with_previous_fix(merged, original), 1100)
+        self.assertEqual(tracker.age_seconds(1100), 100)
+        self.assertEqual(tracker.fixed_at, 1000)
+
+    def test_an_explicitly_unreported_position_keeps_the_age(self):
+        tracker = evidence.FixTracker()
+        tracker.observe(
+            _state(interval={"latitude": 10.0, "longitude": 20.0}), now=1000
+        )
+        tracker.observe(
+            _state(interval={"latitude": 10.0, "longitude": 20.0}),
+            now=1100,
+            position_reported=False,
+        )
+        self.assertEqual(tracker.age_seconds(1100), 100)
+
+    def test_a_genuine_new_sample_of_the_same_coordinates_advances(self):
+        tracker = evidence.FixTracker()
+        tracker.observe(
+            _state(interval={"latitude": 10.0, "longitude": 20.0}), now=1000
+        )
+        tracker.observe(
+            _state(interval={"latitude": 10.0, "longitude": 20.0}), now=1100,
+            position_reported=True,
+        )
+        self.assertEqual(tracker.age_seconds(1100), 0)
+
+    def test_partial_flags_allow_a_frame_that_reported_its_position(self):
+        tracker = evidence.FixTracker()
+        tracker.observe(
+            {"msg_content": {"interval": {"drive": {
+                "latitude": 10.0, "longitude": 20.0,
+            }}}, "frame_kind": "full"},
+            now=1000,
+        )
+        tracker.observe(
+            {"msg_content": {"interval": {"drive": {
+                "latitude": 11.0, "longitude": 21.0,
+            }}}, "frame_kind": "partial", "has_interval_drive": True},
+            now=1100,
+        )
+        self.assertEqual(tracker.position, (11.0, 21.0))
+        self.assertEqual(tracker.age_seconds(1100), 0)
+
 
 class TheRestFallbackSaysTheCarMoved(unittest.TestCase):
     """Issue #3, 2026-10-23: REST odometer +67 km while the push fan-out wedged.

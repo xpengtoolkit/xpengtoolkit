@@ -13,6 +13,7 @@ from __future__ import annotations
 import csv
 import importlib.util
 import io
+import json
 import os
 import pathlib
 import sqlite3
@@ -747,6 +748,229 @@ class MigrationTest(unittest.TestCase):
         self.assertIn("pack_volt_min", columns)
         self.assertIn("track_source", trip_columns)
         self.assertEqual(version, str(store.SCHEMA_VERSION))
+
+
+class EvconduitWatermarkTest(unittest.TestCase):
+    """Issue #75: a failed older file must stay discoverable."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store_path = os.path.join(self.tmp.name, "pull.db")
+        self.directory = os.path.join(self.tmp.name, "imports")
+        os.makedirs(self.directory)
+        importer_module = package.cardata_importer
+        self.importer = importer_module.CardataImporter(
+            store_path=self.store_path,
+            vin=VIN,
+            directory=self.directory,
+            tz=timezone.utc,
+            evconduit_enabled=True,
+            evconduit_key="synthetic-key",
+        )
+        store = package.cardata_store
+        with store.opened(self.store_path) as conn:
+            store.set_meta(conn, importer_module._WATERMARK_KEY,
+                           "2026-01-01T00:00:00Z")
+            store.set_meta(conn, importer_module._SEEN_KEY, "[]")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _file(self, file_id, updated_at):
+        return package.cardata_evconduit.ExportFile(
+            id=file_id, status="ready", origin="api",
+            data_to="2026-01-01T00:00:00Z", updated_at=updated_at,
+            requested_at=updated_at, filename=f"{file_id}.zip", file_bytes=10,
+            file_available=True, download_url=f"https://example.test/{file_id}",
+            parse_error=None,
+        )
+
+    def _run_pull(self, rows, *, fail_download=None, fail_process=None,
+                  pages=None):
+        evc = package.cardata_evconduit
+        importer_module = package.cardata_importer
+        original_fetch = evc.fetch_page
+        original_download = evc.download
+        queries = []
+
+        def fetch(base, key, *, updated_since=None, cursor=None, user_agent=None):
+            queries.append(updated_since)
+            if pages is not None:
+                return pages(updated_since, cursor)
+            selected = sorted(
+                (row for row in rows if row.updated_at >= updated_since),
+                key=lambda row: row.updated_at,
+            )
+            return selected, False, None
+
+        def download(url, destination, *, user_agent=None):
+            name = url.rsplit("/", 1)[-1]
+            if fail_download and name in fail_download:
+                raise evc.EvconduitError("synthetic download failure")
+            with open(destination, "wb") as handle:
+                handle.write(b"PK\x05\x06" + b"\x00" * 18)
+
+        self.importer._process = lambda path: not (
+            fail_process and os.path.basename(path) in fail_process
+        )
+        evc.fetch_page = fetch
+        evc.download = download
+        try:
+            result = self.importer.pull_evconduit()
+        finally:
+            evc.fetch_page = original_fetch
+            evc.download = original_download
+        return result, queries
+
+    def _meta(self):
+        store = package.cardata_store
+        with store.opened_read(self.store_path) as conn:
+            return (
+                store.get_meta(conn, package.cardata_importer._WATERMARK_KEY),
+                json.loads(store.get_meta(conn, package.cardata_importer._SEEN_KEY) or "[]"),
+            )
+
+    def _older_then_newer(self, *, fail_process=False):
+        rows = [
+            self._file("older", "2026-01-01T01:00:00Z"),
+            self._file("newer", "2026-01-01T03:00:00Z"),
+        ]
+        fail = {"evconduit-older.zip"} if fail_process else None
+        result, queries = self._run_pull(
+            rows,
+            fail_download=None if fail_process else {"older"},
+            fail_process=fail,
+        )
+        self.assertEqual(result["checked"], 2)
+        self.assertEqual(result["downloaded"], 1)
+        self.assertIsNotNone(result["error"])
+        self.assertEqual(result["unresolved"], 1)
+        watermark, seen = self._meta()
+        self.assertEqual(seen, ["newer"])
+        # The boundary is before the failed older row, so the next query lists
+        # it again - it is never stranded behind the newer success.
+        self.assertLessEqual(watermark, "2026-01-01T00:55:00Z")
+        self.assertEqual(queries, ["2026-01-01T00:00:00Z"])
+
+        result2, queries2 = self._run_pull(rows)
+        self.assertEqual(queries2, [watermark])
+        # Older retried and succeeded; newer was skipped as an exact repeat.
+        self.assertEqual(result2["downloaded"], 1)
+        self.assertEqual(result2["skipped"], 1)
+        self.assertEqual(result2["unresolved"], 0)
+        watermark2, seen2 = self._meta()
+        self.assertEqual(seen2, ["newer", "older"])
+        self.assertEqual(watermark2, "2026-01-01T02:55:00Z")
+
+    def test_a_download_failure_does_not_advance_the_watermark_past_it(self):
+        self._older_then_newer()
+
+    def test_a_process_failure_does_not_advance_the_watermark_past_it(self):
+        self._older_then_newer(fail_process=True)
+
+    def test_a_partial_listing_holds_the_watermark_and_signals_incompleteness(self):
+        rows = [self._file("older", "2026-01-01T01:00:00Z")]
+        result, _ = self._run_pull(
+            rows, pages=lambda since, cursor: (rows, True, None)
+        )
+        self.assertTrue(result["incomplete"])
+        self.assertIn("incomplete", result["error"])
+        watermark, seen = self._meta()
+        self.assertEqual(watermark, "2026-01-01T00:00:00Z")
+        # The successful item stays recorded (so it is not downloaded again),
+        # but no progress boundary is persisted while pages are missing.
+        self.assertEqual(seen, ["older"])
+        self.assertEqual(result["downloaded"], 1)
+
+    def test_a_fetch_failure_holds_the_watermark(self):
+        evc = package.cardata_evconduit
+        original = evc.fetch_page
+
+        def fail(*args, **kwargs):
+            raise evc.EvconduitError("synthetic list failure")
+
+        evc.fetch_page = fail
+        try:
+            result = self.importer.pull_evconduit()
+        finally:
+            evc.fetch_page = original
+        self.assertEqual(result["error"], "synthetic list failure")
+        self.assertTrue(result["incomplete"])
+        watermark, _ = self._meta()
+        self.assertEqual(watermark, "2026-01-01T00:00:00Z")
+
+    def test_watermarks_use_parsed_instants_not_lexical_strings(self):
+        # 02:00+02:00 is 00:00Z, earlier than 01:00Z despite sorting later as
+        # text. The newest instant must win.
+        rows = [
+            self._file("early", "2026-01-01T02:00:00+02:00"),
+            self._file("later", "2026-01-01T01:00:00Z"),
+        ]
+        evc = package.cardata_evconduit
+        self.assertEqual(evc.watermark_after(rows), "2026-01-01T00:55:00Z")
+        self.assertEqual(evc.watermark_before(rows), "2025-12-31T23:55:00Z")
+
+
+class StatsAvailabilityTest(unittest.TestCase):
+    """Issue #85: status distinguishes busy/missing from an empty history."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store_path = os.path.join(self.tmp.name, "stats.db")
+        self.directory = os.path.join(self.tmp.name, "imports")
+        os.makedirs(self.directory)
+        self.store = package.cardata_store
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _importer(self, store_path=None):
+        importer_module = package.cardata_importer
+        return importer_module.CardataImporter(
+            store_path=store_path or self.store_path, vin=VIN,
+            directory=self.directory, tz=timezone.utc,
+        )
+
+    def test_an_active_writer_does_not_hide_the_history(self):
+        with self.store.opened(self.store_path) as conn:
+            conn.execute(
+                "INSERT INTO trips(id,vin,started_at,ended_at,origin) "
+                "VALUES('t',?,10,20,'export')", (VIN,),
+            )
+        old_timeout = self.store.BUSY_TIMEOUT_MS
+        self.store.BUSY_TIMEOUT_MS = 15
+        writer = self.store.connect(self.store_path)
+        try:
+            writer.execute("BEGIN IMMEDIATE")
+            writer.execute("INSERT INTO meta(key,value) VALUES('fixture','1')")
+            stats = self._importer().stats
+            self.assertTrue(stats["history_available"])
+            self.assertIsNone(stats["history_error"])
+            self.assertEqual(stats["imported_trips"], 1)
+            writer.commit()
+        finally:
+            writer.close()
+            self.store.BUSY_TIMEOUT_MS = old_timeout
+        stats = self._importer().stats
+        self.assertTrue(stats["history_available"])
+        self.assertEqual(stats["imported_trips"], 1)
+
+    def test_a_missing_store_is_reported_and_not_created(self):
+        missing = os.path.join(self.tmp.name, "missing.db")
+        stats = self._importer(missing).stats
+        self.assertFalse(stats["history_available"])
+        self.assertIn("unavailable", stats["history_error"])
+        self.assertFalse(os.path.exists(missing))
+        self.assertEqual(stats["imported_trips"], 0)
+
+    def test_an_empty_initialized_store_is_available(self):
+        with self.store.opened(self.store_path):
+            pass
+        stats = self._importer().stats
+        self.assertTrue(stats["history_available"])
+        self.assertIsNone(stats["history_error"])
+        self.assertEqual(stats["imported_trips"], 0)
+        self.assertEqual(stats["history"], [])
 
 
 if __name__ == "__main__":

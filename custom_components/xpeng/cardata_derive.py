@@ -64,8 +64,19 @@ MIN_TRIP_KM = 0.3
 #: Two charging runs closer than this are one session.
 CHARGE_GAP_SECONDS = 900
 
+#: A speed-only trip is integrated only across gaps this short (issue #80).
+#: While driving the recorder stores a row every 30 s; a 10-minute hole in the
+#: telemetry is not evidence that the car held its last speed across it.
+SPEED_FALLBACK_MAX_SECONDS = 300
+
 #: Below this a charge is a top-up blip, matching the integration's own floor.
 MIN_CHARGE_KWH = 0.3
+
+#: Fraction of a live charge whose charging power must be observed for the
+#: power integral to corroborate the SoC-derived energy (issue #74). Below this
+#: the row stays flagged estimated: the SoC figure is still the energy, but the
+#: power cross-check did not cover the whole session.
+CHARGE_POWER_MIN_COVERAGE = 0.9
 
 #: A charge seen only through rising SoC (no charging flag, no power) must last
 #: at least this long - a 1 % step a few seconds apart is a rounding wobble, not
@@ -204,18 +215,34 @@ def _any_on(*values: int | None) -> int | None:
     return 1 if any(value == 1 for value in known) else 0
 
 
-def cable_attached(charge: Mapping[str, Any]) -> bool:
-    """Whether a connector is in the port, by the integration's own rule."""
+def cable_state(charge: Mapping[str, Any]) -> bool | None:
+    """Whether a connector is in the port, or None when the frame did not say.
+
+    A REST widget merge (or an energy-only partial) carries the last pushed
+    ``interval.charge.power`` that it did not report itself. Only a fresh
+    explicit charge state, cable field, or fresh power may prove charging or
+    plugged state (issue #79); silence is unknown, not "off".
+    """
     state = _number(charge.get("charging_state"))
     if state is not None and int(state) in CHARGING_STATES_PLUGGED:
         return True
     gun = _number(charge.get("charge_gun_status"))
     connector = _number(charge.get("charge_connector_status"))
     if gun is None and connector is None:
-        return _number(charge.get("slow_charge_port_status")) == 2
+        slow = _number(charge.get("slow_charge_port_status"))
+        if slow is None:
+            # A readable charging_state below the plugged set is a real "not
+            # plugged/charging" report. With no state either, nothing was said.
+            return False if state is not None else None
+        return slow == 2
     if gun is not None and gun != 0:
         return True
     return connector in (1, 2, 3, 4, 5, 6)
+
+
+def cable_attached(charge: Mapping[str, Any]) -> bool:
+    """Whether a connector is in the port, by the integration's own rule."""
+    return bool(cable_state(charge))
 
 
 #: Fields a sample only knows when its frame carried a drive block (issue #54).
@@ -269,11 +296,26 @@ def normalize_sample(
     speed = _valid_speed(interval_drive.get("speed"))
     power = _number(interval_charge.get("power"))
     charging_state = _number(charge.get("charging_state"))
+    if not drive_fresh:
+        # Issue #79: interval.charge is part of the inherited drive block (a
+        # REST widget has no power, and a partial without its own drive block
+        # did not report it). It may say nothing about charging now.
+        power = None
 
-    charging = (
-        charging_state is not None and int(charging_state) == CHARGING_STATE_CHARGING
-    ) or (power is not None and power > CHARGING_POWER_FLOOR_KW)
-    plugged = cable_attached(charge) or charging
+    charging: bool | None
+    if charging_state is not None:
+        charging = int(charging_state) == CHARGING_STATE_CHARGING
+    elif power is not None:
+        charging = power > CHARGING_POWER_FLOOR_KW
+    else:
+        charging = None
+    if power is not None and power > CHARGING_POWER_FLOOR_KW:
+        charging = True
+    cable = cable_state(charge)
+    if cable is None:
+        plugged: bool | None = bool(charging) if charging is not None else None
+    else:
+        plugged = bool(cable or charging)
 
     shift_code = _number(drive.get("shift_state"))
     shift = SHIFT_BY_CODE.get(int(shift_code)) if shift_code is not None else None
@@ -315,8 +357,8 @@ def normalize_sample(
         "lat": latitude,
         "lon": longitude,
         "heading": _number(interval_drive.get("angle")),
-        "charging": 1 if charging else 0,
-        "plugged": 1 if plugged else 0,
+        "charging": None if charging is None else (1 if charging else 0),
+        "plugged": None if plugged is None else (1 if plugged else 0),
         "shift": shift,
         "xguard": xguard,
         "trunk_power": trunk_power,
@@ -846,6 +888,62 @@ def _downsample(
     return kept
 
 
+def _speed_distance(
+    window: Sequence[Mapping[str, Any]],
+) -> tuple[float, int]:
+    """Distance and moving time from short intervals of observed speed (#80).
+
+    Only an interval no longer than ``SPEED_FALLBACK_MAX_SECONDS`` whose two
+    endpoints both report a valid speed and both look like motion counts. A
+    long hole, an explicit stop, or an endpoint with no speed reading is not
+    bridged or credited. The average of the two endpoint speeds is used, not
+    the next sample's speed across the whole gap.
+    """
+    total = 0.0
+    moving_s = 0
+    for previous, current in zip(window, window[1:]):
+        dt = int(current["ts"]) - int(previous["ts"])
+        if dt <= 0 or dt > SPEED_FALLBACK_MAX_SECONDS:
+            continue
+        if previous.get("charging") or current.get("charging"):
+            continue
+        if not (is_moving(previous) and is_moving(current)):
+            continue
+        before = _number(previous.get("speed_kmh"))
+        after = _number(current.get("speed_kmh"))
+        if before is None or after is None:
+            continue
+        total += (before + after) / 2.0 * dt / 3600.0
+        moving_s += dt
+    return round(total, 3), moving_s
+
+
+def _odometer_bridges_gap(
+    previous: Mapping[str, Any], current: Mapping[str, Any]
+) -> bool:
+    """Whether the odometer supports one trip across a long observation gap.
+
+    Issue #80: a network outage that hides a 21 km drive must not split the
+    trip and lose that distance. An odometer advance implying a car-like
+    average is evidence of travel across the gap; an unchanged reading, a
+    missing odometer, or an impossible jump is not.
+    """
+    if previous.get("charging") or current.get("charging"):
+        return False
+    before = _number(previous.get("odometer_km"))
+    after = _number(current.get("odometer_km"))
+    if before is None or after is None:
+        return False
+    jump = after - before
+    if jump < MOVING_ODOMETER_KM:
+        return False
+    dt = int(current["ts"]) - int(previous["ts"])
+    if dt <= 0:
+        return False
+    implied = jump / (dt / 3600.0)
+    return MOVING_SPEED_KMH <= implied <= MAX_IMPLIED_SPEED_KMH
+
+
 def segment_trips(
     samples: Sequence[Mapping[str, Any]],
     *,
@@ -872,30 +970,47 @@ def segment_trips(
             return
         started, ended = int(rows[0]["ts"]), int(rows[-1]["ts"])
         duration = ended - started
+        # Every observation between the run's ends - including a parked sample
+        # the run does not keep - is a boundary for distance/time arithmetic.
+        window = [
+            sample for sample in samples
+            if started <= int(sample["ts"]) <= ended
+        ]
         odometers = [_number(r.get("odometer_km")) for r in rows]
         known = [value for value in odometers if value is not None]
-        distance = round(known[-1] - known[0], 3) if len(known) >= 2 else 0.0
-        if distance < 0:
-            distance = 0.0
-        if distance < MIN_TRIP_KM:
-            # No odometer evidence: integrate speed over the sampled seconds.
-            distance = 0.0
-            for previous, current in zip(rows, rows[1:]):
-                speed = _number(current.get("speed_kmh")) or 0.0
-                distance += speed * (int(current["ts"]) - int(previous["ts"])) / 3600
-            distance = round(distance, 3)
+        odometer_distance: float | None = None
+        if len(known) >= 2:
+            odometer_distance = round(known[-1] - known[0], 3)
+            if odometer_distance < 0:
+                odometer_distance = 0.0
+        if odometer_distance is not None:
+            # Both ends were observed. The odometer either shows travel or
+            # confirms (to its whole-km resolution) that there was none; in
+            # neither case may a speed sample invent distance over the run
+            # (issue #80 - the 600 s / unchanged-odometer reproduction).
+            distance = odometer_distance
+            speed_moving_s = 0
+        else:
+            distance, speed_moving_s = _speed_distance(window)
         if duration < MIN_TRIP_SECONDS or distance < MIN_TRIP_KM:
             return
 
-        moving_s = 0
-        for previous, current in zip(rows, rows[1:]):
-            speed = _number(current.get("speed_kmh"))
-            if (
-                (speed is not None and speed >= MOVING_SPEED_KMH)
-                or odometer_advanced(previous, current)
-            ):
-                if not current.get("charging"):
-                    moving_s += int(current["ts"]) - int(previous["ts"])
+        if odometer_distance is not None:
+            # Odometer-backed run: its moving samples are the ones that carried
+            # the evidence (including an anchor before a #54 gap), so the time
+            # between them is what the odometer supports. A speed-only trip
+            # instead uses the bounded, both-ends-moving intervals above.
+            moving_s = 0
+            for previous, current in zip(rows, rows[1:]):
+                speed = _number(current.get("speed_kmh"))
+                if (
+                    (speed is not None and speed >= MOVING_SPEED_KMH)
+                    or odometer_advanced(previous, current)
+                ):
+                    if not current.get("charging"):
+                        moving_s += int(current["ts"]) - int(previous["ts"])
+        else:
+            moving_s = speed_moving_s
 
         soc_start = next((_number(r.get("soc")) for r in rows if _number(r.get("soc")) is not None), None)
         soc_end = next((_number(r.get("soc")) for r in reversed(rows) if _number(r.get("soc")) is not None), None)
@@ -1023,7 +1138,12 @@ def segment_trips(
             # The gap check does not apply to an anchor just read past: it is
             # earlier than the advance by definition (its own span is credited
             # as moving time below).
-            if run and not anchored and ts - int(run[-1]["ts"]) > TRIP_GAP_SECONDS:
+            if (
+                run
+                and not anchored
+                and ts - int(run[-1]["ts"]) > TRIP_GAP_SECONDS
+                and not _odometer_bridges_gap(run[-1], sample)
+            ):
                 flush()
             if not run:
                 run.append(sample)
@@ -1056,21 +1176,51 @@ def segment_trips(
 # ── charges ─────────────────────────────────────────────────
 
 
-def _integrate_power(rows: Sequence[Mapping[str, Any]]) -> float | None:
-    """Charger energy from power x time, in kWh, or None without power."""
+def _charging_evidence(sample: Mapping[str, Any]) -> bool:
+    """Whether this observation itself says the car was charging (issue #74)."""
+    if sample.get("charging"):
+        return True
+    power = _number(sample.get("power_kw"))
+    return power is not None and power > CHARGING_POWER_FLOOR_KW
+
+
+def _power_measurement(
+    rows: Sequence[Mapping[str, Any]],
+) -> tuple[float | None, float]:
+    """Charger energy and covered seconds over *consecutive observed* intervals.
+
+    Issue #74: a non-charging (or unknown) observation inside a logical session
+    is a boundary, not a gap to bridge with the next charging sample's power.
+    Only an interval whose two ends both show charging evidence and a power
+    reading counts as measured. Returns ``(kwh or None, seconds covered)``.
+    """
     total = 0.0
+    covered = 0.0
     seen = False
     for previous, current in zip(rows, rows[1:]):
         power = _number(current.get("power_kw"))
         if power is None:
             continue
-        seen = True
-        dt = int(current["ts"]) - int(previous["ts"])
-        if dt <= 0 or dt > 3 * 3600:
-            # A gap this large is a hole in the data, not a trickle charge.
+        if not (_charging_evidence(previous) and _charging_evidence(current)):
             continue
+        dt = int(current["ts"]) - int(previous["ts"])
+        if dt <= 0 or dt > CHARGE_GAP_SECONDS:
+            # A hole longer than the session's own gap is not an observation.
+            continue
+        seen = True
         total += power * dt / 3600.0
-    return round(total, 3) if seen else None
+        covered += dt
+    return (round(total, 3) if seen else None), covered
+
+
+def _integrate_power(rows: Sequence[Mapping[str, Any]]) -> float | None:
+    """Charger energy from power x time, in kWh, or None without power.
+
+    Kept as the public arithmetic helper; the session builder calls
+    :func:`_power_measurement` over every observation in the session window so
+    an idle/unknown sample is a coverage boundary (issue #74).
+    """
+    return _power_measurement(rows)[0]
 
 
 def _charge_rise(sample: Mapping[str, Any], previous: Mapping[str, Any] | None) -> bool:
@@ -1186,7 +1336,14 @@ def segment_charges(
             # Charging raises SoC, so the sign is the other way round from a trip.
             soc_end, soc_start, capacity_kwh
         )
-        power_kwh = _integrate_power(rows)
+        window = [
+            sample for sample in all_samples
+            if started <= int(sample["ts"]) <= ended
+        ]
+        power_kwh, power_covered_s = _power_measurement(window)
+        power_coverage = (
+            round(min(1.0, power_covered_s / duration), 4) if duration > 0 else 0.0
+        )
         ranges = [r for r in (_number(r.get("range_km")) for r in rows) if r is not None]
         range_gain = (ranges[-1] - ranges[0]) if len(ranges) >= 2 else None
         # Issue #65: the car's chargeStatistics.usageElectricity is exactly
@@ -1211,6 +1368,7 @@ def segment_charges(
         estimated = (
             soc_kwh is None
             or power_kwh is None
+            or power_coverage < CHARGE_POWER_MIN_COVERAGE
             or abs(power_kwh - soc_kwh)
             > CHARGE_ENERGY_TOLERANCE * max(energy, 0.1)
         )
@@ -1261,6 +1419,12 @@ def segment_charges(
             "start_lat": fix[0],
             "start_lon": fix[1],
             "estimated": 1 if estimated else 0,
+            "power_kwh": power_kwh,
+            "power_coverage": power_coverage,
+            # Same column the export's measured charges fill with the fraction
+            # of the session its samples described; for a live charge this is
+            # the fraction whose charging power was actually observed (#74).
+            "coverage": power_coverage,
         })
         # Power for a REST sample is not reported; the energy per SoC point
         # implied by the session's own energy gives the taper a shape instead of

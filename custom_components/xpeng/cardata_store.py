@@ -31,6 +31,7 @@ Design rules worth keeping
 from __future__ import annotations
 
 import os
+import pathlib
 import sqlite3
 import time
 from contextlib import contextmanager
@@ -38,6 +39,54 @@ from typing import Any, Iterable, Iterator, Sequence
 
 #: Bumped when a change needs new DDL. Existing files are migrated forward.
 SCHEMA_VERSION = 7
+
+
+class StoreError(RuntimeError):
+    """Base error for a store that cannot be used as asked."""
+
+
+class StoreUnavailableError(StoreError):
+    """The store file does not exist (or cannot be opened) for reading."""
+
+
+class SchemaVersionError(StoreError):
+    """The file carries a schema newer than this integration understands."""
+
+
+#: Columns every current-schema table must have. ``CREATE TABLE IF NOT EXISTS``
+#: alone cannot repair an older table, so a migration is only certified after
+#: this check (issue #84).
+_REQUIRED_COLUMNS: dict[str, frozenset[str]] = {
+    "samples": frozenset({
+        "vin", "ts", "soc", "range_km", "odometer_km", "speed_kmh", "power_kw",
+        "lat", "lon", "heading", "charging", "plugged", "shift", "xguard",
+        "trunk_power", "hvac", "hvac_kind", "keep_warm", "cabin_c", "outside_c",
+        "tyre_fl", "tyre_fr", "tyre_rl", "tyre_rr", "charge_usage_kwh",
+        "charge_added_range_km", "charge_time_ms", "source",
+    }),
+    "trips": frozenset({
+        "id", "vin", "started_at", "ended_at", "distance_km", "duration_s",
+        "moving_s", "energy_kwh", "soc_start", "soc_end", "odometer_start",
+        "odometer_end", "max_speed_kmh", "avg_speed_kmh", "start_lat",
+        "start_lon", "end_lat", "end_lon", "points", "regen_kwh",
+        "pack_temp_min", "pack_temp_max", "pack_temp_mean", "energy_coverage",
+        "max_long_accel", "min_long_accel", "max_lateral_accel",
+        "max_steer_angle", "track_source", "origin",
+    }),
+    "charges": frozenset({
+        "id", "vin", "started_at", "ended_at", "energy_kwh", "soc_start",
+        "soc_end", "range_start_km", "range_end_km", "peak_power_kw",
+        "avg_power_kw", "duration_s", "is_dc", "odometer_km", "cost",
+        "currency", "start_lat", "start_lon", "estimated", "energy_input_kwh",
+        "pack_volt_start", "pack_volt_end", "pack_volt_min", "pack_volt_max",
+        "pack_volt_mean", "pack_temp_min", "pack_temp_max", "coverage",
+        "implied_pack_kwh", "origin",
+    }),
+    "imports": frozenset({
+        "id", "filename", "imported_at", "trips", "charges", "skipped",
+        "archive", "seconds", "error", "digest",
+    }),
+}
 
 #: Seconds a reader waits on a writer before giving up. A batch insert is small
 #: and frequent, so anything beyond this means a real problem worth raising.
@@ -235,8 +284,22 @@ SAMPLE_COLUMNS: tuple[str, ...] = (
 )
 
 
-def connect(path: str) -> sqlite3.Connection:
-    """Open the store in WAL mode with a bounded wait for the writer."""
+def connect(path: str, *, readonly: bool = False) -> sqlite3.Connection:
+    """Open the store in WAL mode with a bounded wait for the writer.
+
+    ``readonly`` opens an existing file with ``mode=ro``: no file is created,
+    no journal-mode pragma is written and no metadata is initialised (issue
+    #85). A missing file is a distinct error, not an empty history.
+    """
+    if readonly:
+        if not os.path.exists(path):
+            raise StoreUnavailableError(f"Cardata store does not exist: {path}")
+        uri = pathlib.Path(os.path.abspath(path)).as_uri() + "?mode=ro"
+        conn = sqlite3.connect(uri, uri=True, timeout=BUSY_TIMEOUT_MS / 1000)
+        conn.row_factory = sqlite3.Row
+        conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
+        conn.execute("PRAGMA query_only=ON")
+        return conn
     directory = os.path.dirname(path)
     if directory:
         os.makedirs(directory, exist_ok=True)
@@ -254,23 +317,107 @@ def connect(path: str) -> sqlite3.Connection:
     return conn
 
 
+def _existing_schema_version(conn: sqlite3.Connection) -> int | None:
+    """Read the metadata version without creating anything; None if absent."""
+    has_meta = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'"
+    ).fetchone()
+    if has_meta is None:
+        return None
+    raw = _get_meta(conn, "schema_version")
+    if raw is None:
+        return None
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _add_column(conn: sqlite3.Connection, statement: str) -> None:
+    """Run an ALTER, accepting only the confirmed duplicate-column answer.
+
+    Issue #84: catching every OperationalError certified a failed migration.
+    A transient failure must propagate; the caller rolls the transaction back
+    and the next open retries it.
+    """
+    try:
+        conn.execute(statement)
+    except sqlite3.OperationalError as err:
+        if "duplicate column name" in str(err).lower():
+            return
+        raise
+
+
+def _columns(conn: sqlite3.Connection, table: str) -> set[str] | None:
+    rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
+    if not rows:
+        return None
+    return {str(row[1]) for row in rows}
+
+
+def _validate_schema(conn: sqlite3.Connection) -> None:
+    """Refuse to certify a schema that lacks any current column (issue #84)."""
+    for table, required in _REQUIRED_COLUMNS.items():
+        have = _columns(conn, table)
+        if have is None:
+            raise StoreError(f"Cardata schema is missing the {table!r} table")
+        missing = sorted(required - have)
+        if missing:
+            raise StoreError(
+                f"Cardata schema table {table!r} is missing columns: "
+                + ", ".join(missing)
+            )
+
+
 def init_db(conn: sqlite3.Connection) -> None:
-    """Create or migrate the schema. Safe to call on every open."""
+    """Create or migrate the schema. Safe to call on every open.
+
+    A migration runs in one transaction and the version only advances after
+    the resulting schema validates. A file whose schema is newer than this
+    integration understands is refused without touching its metadata (issue
+    #84).
+    """
+    existing = _existing_schema_version(conn)
+    if existing is not None and existing > SCHEMA_VERSION:
+        raise SchemaVersionError(
+            f"Cardata schema version {existing} is newer than this integration "
+            f"supports ({SCHEMA_VERSION}); refusing to modify it"
+        )
     conn.executescript(SCHEMA)
     version = _get_meta(conn, "schema_version")
     try:
         current = int(version) if version is not None else SCHEMA_VERSION
-    except ValueError:
+    except (TypeError, ValueError):
         current = 0
-    if version is not None and current < SCHEMA_VERSION:
-        _upgrade(conn, current)
-    _set_meta(conn, "schema_version", str(SCHEMA_VERSION))
+    if current > SCHEMA_VERSION:
+        raise SchemaVersionError(
+            f"Cardata schema version {current} is newer than this integration "
+            f"supports ({SCHEMA_VERSION}); refusing to modify it"
+        )
     # When wake recording began. Wakes are derived from the frame stream, not
     # from the samples, so there is no row that dates the start; without this a
     # store with no wakes in it looks like a store that cannot record them.
-    if _get_meta(conn, "wakes_since") is None:
-        _set_meta(conn, "wakes_since", str(int(time.time())))
-    conn.commit()
+    wakes_since = _get_meta(conn, "wakes_since")
+    migrate = version is None or current < SCHEMA_VERSION
+    if not migrate and wakes_since is not None:
+        # Even a version that claims to be current must actually have its
+        # columns; a previously swallowed ALTER must not stay hidden.
+        _validate_schema(conn)
+        return
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    try:
+        if current < SCHEMA_VERSION:
+            _upgrade(conn, current)
+        _validate_schema(conn)
+        if migrate:
+            _set_meta(conn, "schema_version", str(SCHEMA_VERSION))
+        if wakes_since is None:
+            _set_meta(conn, "wakes_since", str(int(time.time())))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
 
 
 def _upgrade(conn: sqlite3.Connection, from_version: int) -> None:
@@ -279,7 +426,7 @@ def _upgrade(conn: sqlite3.Connection, from_version: int) -> None:
     ``CREATE TABLE IF NOT EXISTS`` never alters an existing table, so a store
     created by 0.7.0 has no ``origin``/``regen_kwh``. ALTER is the only route,
     and a duplicate-column error is the expected answer when a half-applied
-    upgrade is retried - hence the per-statement guard.
+    upgrade is retried (issue #84); every other OperationalError propagates.
     """
     if from_version < 2:
         for statement in (
@@ -287,10 +434,7 @@ def _upgrade(conn: sqlite3.Connection, from_version: int) -> None:
             "ALTER TABLE trips ADD COLUMN origin TEXT NOT NULL DEFAULT 'live'",
             "ALTER TABLE charges ADD COLUMN origin TEXT NOT NULL DEFAULT 'live'",
         ):
-            try:
-                conn.execute(statement)
-            except sqlite3.OperationalError:
-                pass
+            _add_column(conn, statement)
     if from_version < 3:
         for statement in (
             "ALTER TABLE trips ADD COLUMN pack_temp_min REAL",
@@ -313,15 +457,9 @@ def _upgrade(conn: sqlite3.Connection, from_version: int) -> None:
             "ALTER TABLE charges ADD COLUMN implied_pack_kwh REAL",
             "ALTER TABLE imports ADD COLUMN archive INTEGER NOT NULL DEFAULT 0",
         ):
-            try:
-                conn.execute(statement)
-            except sqlite3.OperationalError:
-                pass
+            _add_column(conn, statement)
     if from_version < 4:
-        try:
-            conn.execute("ALTER TABLE trips ADD COLUMN track_source TEXT")
-        except sqlite3.OperationalError:
-            pass
+        _add_column(conn, "ALTER TABLE trips ADD COLUMN track_source TEXT")
     if from_version < 5:
         # Parked-drain causes. A store written before schema 5 keeps every row
         # it had; the new columns stay NULL, which the analysis reads as "not
@@ -333,10 +471,7 @@ def _upgrade(conn: sqlite3.Connection, from_version: int) -> None:
             "ALTER TABLE samples ADD COLUMN hvac_kind TEXT",
             "ALTER TABLE samples ADD COLUMN keep_warm INTEGER",
         ):
-            try:
-                conn.execute(statement)
-            except sqlite3.OperationalError:
-                pass
+            _add_column(conn, statement)
     if from_version < 7:
         # The car's last-charge statistics. Schema 6 predates them; a database
         # that reached 6 without this deploy still needs the columns.
@@ -345,15 +480,12 @@ def _upgrade(conn: sqlite3.Connection, from_version: int) -> None:
             "ALTER TABLE samples ADD COLUMN charge_added_range_km REAL",
             "ALTER TABLE samples ADD COLUMN charge_time_ms REAL",
         ):
-            try:
-                conn.execute(statement)
-            except sqlite3.OperationalError:
-                pass
+            _add_column(conn, statement)
 
 
 @contextmanager
 def opened(path: str, *, init: bool = True) -> Iterator[sqlite3.Connection]:
-    """Connection that always closes, and commits on a clean exit."""
+    """Writer/initialization connection that commits on a clean exit."""
     conn = connect(path)
     try:
         if init:
@@ -363,6 +495,22 @@ def opened(path: str, *, init: bool = True) -> Iterator[sqlite3.Connection]:
     except Exception:
         conn.rollback()
         raise
+    finally:
+        conn.close()
+
+
+@contextmanager
+def opened_read(path: str) -> Iterator[sqlite3.Connection]:
+    """Read-only connection: never creates the file and never writes metadata.
+
+    Issue #85: status/analytics reads must not need the writer lock (which an
+    active writer's RESERVED lock blocks, even though a plain WAL SELECT would
+    succeed). A missing store raises :class:`StoreUnavailableError` instead of
+    silently looking like an empty history.
+    """
+    conn = connect(path, readonly=True)
+    try:
+        yield conn
     finally:
         conn.close()
 
@@ -624,6 +772,17 @@ def replace_trips(
     """
     points = points or {}
     ids = [trip["id"] for trip in trips]
+    # Issue #78: children of the old live parents must go with them, or an
+    # empty/changed rebuild leaves orphan trip_points behind. Select first, in
+    # the same transaction that deletes the parents.
+    old_ids = [
+        row["id"]
+        for row in conn.execute(
+            "SELECT id FROM trips WHERE vin = ? AND started_at >= ? "
+            "AND started_at < ? AND origin = 'live'",
+            (vin, start, end),
+        ).fetchall()
+    ]
     # Only rows this pipeline produced. A backfilled export trip in the same
     # window is a different source and must survive a live rebuild.
     conn.execute(
@@ -631,10 +790,11 @@ def replace_trips(
         "AND origin = 'live'",
         (vin, start, end),
     )
-    if ids:
+    child_ids = list(dict.fromkeys([*old_ids, *ids]))
+    if child_ids:
         conn.executemany(
             "DELETE FROM trip_points WHERE trip_id = ?",
-            [(trip_id,) for trip_id in ids],
+            [(trip_id,) for trip_id in child_ids],
         )
     conn.executemany(
         """
@@ -688,28 +848,42 @@ def replace_charges(
     for charge in charges:
         if charge.get("cost") is None and charge["id"] in saved:
             charge["cost"], charge["currency"] = saved[charge["id"]]
+    # Issue #78: children of the old live parents (not only the new ids).
+    old_ids = [
+        row["id"]
+        for row in conn.execute(
+            "SELECT id FROM charges WHERE vin = ? AND started_at >= ? "
+            "AND started_at < ? AND origin = 'live'",
+            (vin, start, end),
+        ).fetchall()
+    ]
     conn.execute(
         "DELETE FROM charges WHERE vin = ? AND started_at >= ? AND started_at < ? "
         "AND origin = 'live'",
         (vin, start, end),
     )
-    if ids:
+    child_ids = list(dict.fromkeys([*old_ids, *ids]))
+    if child_ids:
         conn.executemany(
             "DELETE FROM charge_points WHERE charge_id = ?",
-            [(charge_id,) for charge_id in ids],
+            [(charge_id,) for charge_id in child_ids],
         )
+    rows = [
+        {**charge, "coverage": charge.get("coverage")} for charge in charges
+    ]
     conn.executemany(
         """
         INSERT INTO charges(id, vin, started_at, ended_at, energy_kwh, soc_start,
                             soc_end, range_start_km, range_end_km, peak_power_kw,
                             avg_power_kw, duration_s, is_dc, odometer_km, cost,
-                            currency, start_lat, start_lon, estimated, origin)
+                            currency, start_lat, start_lon, estimated, coverage,
+                            origin)
         VALUES(:id, :vin, :started_at, :ended_at, :energy_kwh, :soc_start,
                :soc_end, :range_start_km, :range_end_km, :peak_power_kw,
                :avg_power_kw, :duration_s, :is_dc, :odometer_km, :cost,
-               :currency, :start_lat, :start_lon, :estimated, 'live')
+               :currency, :start_lat, :start_lon, :estimated, :coverage, 'live')
         """,
-        charges,
+        rows,
     )
     for charge_id, rows in points.items():
         conn.executemany(

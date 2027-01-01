@@ -10,9 +10,15 @@ already has.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
+import os
+import sqlite3
+import threading
+import time
+import uuid
 from datetime import datetime, timezone
 from typing import Any
 
@@ -22,6 +28,7 @@ from homeassistant.core import HomeAssistant
 
 from . import cardata_analytics as analytics
 from . import cardata_derive, cardata_store
+from .cardata_importer import MAX_UPLOAD_BYTES
 from .const import (
     CONF_CARDATA_CURRENCY,
     CONF_CARDATA_ENABLED,
@@ -72,6 +79,108 @@ def _days(request: web.Request, default: int = 30) -> int:
     return max(1, min(value, MAX_DAYS))
 
 
+_UPLOAD_PUBLISH_LOCK = threading.Lock()
+_UPLOAD_ABANDONED_AGE_SECONDS = 24 * 3600
+
+
+def _unlink_quiet(path: str) -> None:
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+def _open_private_upload(path: str):
+    """Create a private, exclusively-owned temporary upload file."""
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    return os.fdopen(fd, "wb")
+
+
+def _ensure_private_uploads_dir(incoming: str) -> None:
+    """Create .uploads with an explicit mode, repairing an unusable old one.
+
+    ``os.makedirs(path, 0o700, exist_ok=True)`` does not weaken an existing
+    directory. A directory left as mode 0001 by the old positional-bool bug
+    (issue #81) is genuinely unusable, though, so give the owner access back -
+    and only then.
+    """
+    os.makedirs(incoming, mode=0o700, exist_ok=True)
+    if not os.access(incoming, os.R_OK | os.W_OK | os.X_OK):
+        os.chmod(incoming, 0o700)
+
+
+def _cleanup_abandoned_uploads(incoming: str) -> None:
+    """Remove old .part/.claim leftovers from an interrupted upload (issue #81)."""
+    try:
+        names = os.listdir(incoming)
+    except OSError:
+        return
+    cutoff = time.time() - _UPLOAD_ABANDONED_AGE_SECONDS
+    for name in names:
+        if not (name.endswith(".part") or name.endswith(".claim")):
+            continue
+        path = os.path.join(incoming, name)
+        try:
+            if os.path.getmtime(path) <= cutoff:
+                os.unlink(path)
+        except OSError:
+            pass
+
+
+def _publish_upload(
+    temp: str, directory: str, incoming: str, filename: str
+) -> str:
+    """Atomically publish an upload under a name no other upload can claim.
+
+    Issue #81: two uploads with the same basename inside one second must not
+    overwrite each other. The final name is claimed with an exclusive marker
+    under ``.uploads`` (not in the watched folder), so the watcher never sees a
+    half-written target and concurrent processes cannot choose the same name.
+    """
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    with _UPLOAD_PUBLISH_LOCK:
+        for attempt in range(10000):
+            if attempt == 0:
+                candidate = os.path.join(directory, filename)
+            elif attempt == 1:
+                candidate = os.path.join(directory, f"{stamp}-{filename}")
+            else:
+                candidate = os.path.join(
+                    directory, f"{stamp}-{attempt - 1}-{filename}"
+                )
+            claim = os.path.join(
+                incoming,
+                hashlib.sha256(
+                    os.path.basename(candidate).encode("utf-8")
+                ).hexdigest()
+                + ".claim",
+            )
+            try:
+                fd = os.open(
+                    claim, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600
+                )
+            except FileExistsError:
+                continue
+            try:
+                if os.path.exists(candidate):
+                    continue
+                os.replace(temp, candidate)
+                # Durability for the rename before the file is queued.
+                try:
+                    dirfd = os.open(directory, os.O_RDONLY)
+                    try:
+                        os.fsync(dirfd)
+                    finally:
+                        os.close(dirfd)
+                except OSError:
+                    pass
+                return candidate
+            finally:
+                os.close(fd)
+                _unlink_quiet(claim)
+    raise OSError("could not allocate a unique upload filename")
+
+
 class _CardataView(HomeAssistantView):
     requires_auth = True
 
@@ -85,7 +194,16 @@ class _CardataView(HomeAssistantView):
         return recorder
 
     async def _read(self, fn, *args):
-        return await self.hass.async_add_executor_job(fn, *args)
+        try:
+            return await self.hass.async_add_executor_job(fn, *args)
+        except cardata_store.StoreUnavailableError as err:
+            raise web.HTTPServiceUnavailable(reason=str(err)) from err
+        except sqlite3.OperationalError as err:
+            if "locked" in str(err).lower() or "busy" in str(err).lower():
+                raise web.HTTPServiceUnavailable(
+                    reason="Cardata database is busy; try again shortly"
+                ) from err
+            raise
 
     def _range(self, recorder, days: int) -> tuple[str, str, str, str]:
         now = datetime.now(tz=recorder.tz)
@@ -106,7 +224,7 @@ class CardataOverviewView(_CardataView):
     @staticmethod
     def _overview(recorder, days: int) -> dict[str, Any]:
         first, last, start, end = CardataOverviewView._bounds(recorder, days)
-        with cardata_store.opened(recorder.store_path) as conn:
+        with cardata_store.opened_read(recorder.store_path) as conn:
             daily = cardata_store.daily_between(conn, recorder.vin, first, last)
             trips = cardata_store.trips_between(conn, recorder.vin, start, end)
             charges = cardata_store.charges_between(conn, recorder.vin, start, end)
@@ -162,7 +280,7 @@ class CardataTripsView(_CardataView):
     @classmethod
     def _list(cls, recorder, days: int) -> dict[str, Any]:
         first, last, start, end = cls._window(recorder, days)
-        with cardata_store.opened(recorder.store_path) as conn:
+        with cardata_store.opened_read(recorder.store_path) as conn:
             trips = cardata_store.trips_between(conn, recorder.vin, start, end)
         cards = [analytics.trip_card(trip) for trip in trips]
         distance = sum(card["distance_km"] for card in cards if card["distance_km"])
@@ -181,7 +299,7 @@ class CardataTripsView(_CardataView):
 
     @staticmethod
     def _detail(recorder, trip_id: str) -> dict[str, Any] | None:
-        with cardata_store.opened(recorder.store_path) as conn:
+        with cardata_store.opened_read(recorder.store_path) as conn:
             trip = cardata_store.trip(conn, recorder.vin, trip_id)
             if trip is None:
                 return None
@@ -198,7 +316,9 @@ class CardataTripsView(_CardataView):
             for point in points
             if point["lat"] is not None and point["lon"] is not None
         ]
-        card["track_complete"] = bool(card["track"])
+        # Issue #82: one point is a position, not a route. The panel needs two
+        # points to draw a track; the coordinate is still returned as a marker.
+        card["track_complete"] = len(card["track"]) >= 2
         return card
 
 
@@ -226,11 +346,12 @@ class CardataChargingView(_CardataView):
     @classmethod
     def _list(cls, recorder, days: int) -> dict[str, Any]:
         first, last, start, end = cls._window(recorder, days)
-        with cardata_store.opened(recorder.store_path) as conn:
+        with cardata_store.opened_read(recorder.store_path) as conn:
             charges = cardata_store.charges_between(conn, recorder.vin, start, end)
         cards = [analytics.charge_card(charge, recorder.rate, recorder.currency) for charge in charges]
         energy = sum(card["energy_kwh"] for card in cards)
         ac = sum(1 for card in cards if not card["is_dc"])
+        cost = analytics.cost_summary(charges, recorder.rate, recorder.currency)
         return {
             "period": {"from": first, "to": last, "days": days},
             "charges": cards,
@@ -239,15 +360,22 @@ class CardataChargingView(_CardataView):
                 "ac": ac,
                 "dc": len(cards) - ac,
                 "energy_kwh": round(energy, 2),
-                "cost": analytics.cost_of(charges, recorder.rate),
+                "cost": cost["total"],
+                "cost_by_currency": cost["by_currency"],
+                "cost_mixed": cost["mixed"],
+                "cost_complete": cost["complete"],
+                "cost_unpriced": cost["unpriced"],
+                "cost_saved": cost["saved"],
+                "cost_estimated": cost["estimated"],
+                "cost_estimated_kwh": cost["estimated_kwh"],
             },
-            "currency": recorder.currency,
+            "currency": cost["currency"] or recorder.currency,
             "rate": recorder.rate,
         }
 
     @staticmethod
     def _detail(recorder, charge_id: str) -> dict[str, Any] | None:
-        with cardata_store.opened(recorder.store_path) as conn:
+        with cardata_store.opened_read(recorder.store_path) as conn:
             charge = cardata_store.charge(conn, recorder.vin, charge_id)
             if charge is None:
                 return None
@@ -333,7 +461,7 @@ class CardataBatteryView(_CardataView):
         now = datetime.now(tz=recorder.tz)
         first, last = analytics.day_range(now, recorder.tz, days)
         start, end = analytics.epoch_bounds(first, last, recorder.tz)
-        with cardata_store.opened(recorder.store_path) as conn:
+        with cardata_store.opened_read(recorder.store_path) as conn:
             daily = cardata_store.daily_between(conn, recorder.vin, first, last)
             charges = cardata_store.charges_between(conn, recorder.vin, start, end)
             last_sample = cardata_store.last_sample(conn, recorder.vin)
@@ -400,7 +528,7 @@ class CardataParkedView(_CardataView):
         now = datetime.now(tz=recorder.tz)
         first, last = analytics.day_range(now, recorder.tz, days)
         start, end = analytics.epoch_bounds(first, last, recorder.tz)
-        with cardata_store.opened(recorder.store_path) as conn:
+        with cardata_store.opened_read(recorder.store_path) as conn:
             samples = cardata_store.samples_between(conn, recorder.vin, start, end)
             last_sample = cardata_store.last_sample(conn, recorder.vin)
             signals_since = cardata_store.signals_since(conn, recorder.vin)
@@ -440,7 +568,7 @@ class CardataReportView(_CardataView):
         now = datetime.now(tz=recorder.tz)
         first, last = analytics.day_range(now, recorder.tz, days)
         start, end = analytics.epoch_bounds(first, last, recorder.tz)
-        with cardata_store.opened(recorder.store_path) as conn:
+        with cardata_store.opened_read(recorder.store_path) as conn:
             daily = cardata_store.daily_between(conn, recorder.vin, first, last)
             trips = cardata_store.trips_between(conn, recorder.vin, start, end)
             charges = cardata_store.charges_between(conn, recorder.vin, start, end)
@@ -490,7 +618,7 @@ class CardataMetaView(_CardataView):
     @staticmethod
     def _stats(recorder) -> dict[str, Any]:
         payload = dict(recorder.stats)
-        with cardata_store.opened(recorder.store_path) as conn:
+        with cardata_store.opened_read(recorder.store_path) as conn:
             payload["samples"] = cardata_store.sample_count(conn, recorder.vin)
             payload["oldest_sample"] = cardata_store.oldest_sample(conn, recorder.vin)
             payload["newest_sample"] = cardata_store.newest_sample(conn, recorder.vin)
@@ -526,16 +654,19 @@ class CardataImportView(_CardataView):
         if importer is None:
             raise web.HTTPServiceUnavailable(reason="Local recording is not enabled")
 
-        import os
-        import time as _time
-
-        from .cardata_importer import MAX_UPLOAD_BYTES
-
         directory = importer.directory
         incoming = os.path.join(directory, ".uploads")
-        await self.hass.async_add_executor_job(os.makedirs, incoming, True, True)
+        # Explicit private mode + exist_ok (issue #81): the positional bools
+        # this used to pass made a fresh directory mode 0001.
+        await self.hass.async_add_executor_job(
+            _ensure_private_uploads_dir, incoming
+        )
+        await self.hass.async_add_executor_job(
+            _cleanup_abandoned_uploads, incoming
+        )
 
         saved: str | None = None
+        temp: str | None = None
         try:
             reader = await request.multipart()
             while True:
@@ -547,12 +678,12 @@ class CardataImportView(_CardataView):
                 filename = os.path.basename(part.filename or "export.zip")
                 if not filename.lower().endswith(".zip"):
                     raise web.HTTPBadRequest(reason="Expected a .zip export")
-                target = os.path.join(directory, filename)
-                if os.path.exists(target):
-                    stamp = _time.strftime("%Y%m%d-%H%M%S")
-                    target = os.path.join(directory, f"{stamp}-{filename}")
-                temp = os.path.join(incoming, f"{os.getpid()}-{_time.time()}.part")
-                handle = await self.hass.async_add_executor_job(open, temp, "wb")
+                temp = os.path.join(
+                    incoming, f"{os.getpid()}-{uuid.uuid4().hex}.part"
+                )
+                handle = await self.hass.async_add_executor_job(
+                    _open_private_upload, temp
+                )
                 size = 0
                 try:
                     while True:
@@ -565,18 +696,26 @@ class CardataImportView(_CardataView):
                                 max_size=MAX_UPLOAD_BYTES, actual_size=size
                             )
                         await self.hass.async_add_executor_job(handle.write, chunk)
+                    await self.hass.async_add_executor_job(handle.flush)
+                    await self.hass.async_add_executor_job(
+                        os.fsync, handle.fileno()
+                    )
                 finally:
                     await self.hass.async_add_executor_job(handle.close)
                 if size == 0:
-                    await self.hass.async_add_executor_job(os.unlink, temp)
                     raise web.HTTPBadRequest(reason="Empty upload")
-                await self.hass.async_add_executor_job(os.replace, temp, target)
-                saved = target
+                saved = await self.hass.async_add_executor_job(
+                    _publish_upload, temp, directory, incoming, filename
+                )
+                temp = None
                 break
         except web.HTTPException:
             raise
         except Exception as err:  # noqa: BLE001
             raise web.HTTPBadRequest(reason=f"Upload failed: {err}") from err
+        finally:
+            if temp is not None:
+                await self.hass.async_add_executor_job(_unlink_quiet, temp)
 
         if saved is None:
             raise web.HTTPBadRequest(reason="No file part in the upload")

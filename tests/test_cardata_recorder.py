@@ -13,8 +13,10 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import pathlib
+import sqlite3
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -494,6 +496,128 @@ class RebuildBoundaryTest(unittest.TestCase):
         self.assertEqual(len(trips), 1)
         self.assertEqual(trips[0]["started_at"], T0)
         self.assertEqual(trips[0]["distance_km"], 18.0)
+
+
+class WriteRetentionTest(unittest.TestCase):
+    """Issue #77: a failed commit keeps its batch and accounts for loss."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = f"{self.tmp.name}/cardata.db"
+        with store.opened(self.path):
+            pass
+        self.recorder = recorder_module.CardataRecorder(
+            hass=FakeHass(), vin=VIN, coordinator=FakeCoordinator(),
+            store_path=self.path, capacity_kwh=87.5, timezone_obj=timezone.utc,
+            rate=0.30, currency="AUD", name="G6",
+        )
+
+    def _row(self, ts=T0):
+        return {"vin": VIN, "ts": ts, "soc": 60, "source": "mqtt"}
+
+    def _wake(self, ts=T0):
+        return {"vin": VIN, "ts": ts, "kind": "full"}
+
+    def test_a_failed_batch_is_retained_and_the_marker_waits_for_commit(self):
+        original = store.insert_samples
+        calls = {"n": 0}
+
+        def flaky(conn, rows):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise sqlite3.OperationalError("synthetic write error")
+            return original(conn, rows)
+
+        self.recorder._pending_last_full = 1234
+        store.insert_samples = flaky
+        try:
+            with self.assertRaises(sqlite3.OperationalError):
+                self.recorder._write_batch([self._row()], [self._wake()])
+            self.assertEqual(len(self.recorder._retry_samples), 1)
+            self.assertEqual(len(self.recorder._retry_wakes), 1)
+            self.assertEqual(self.recorder._written, 0)
+            with store.opened_read(self.path) as conn:
+                self.assertIsNone(store.get_meta(conn, "last_full_state_ts"))
+                self.assertEqual(
+                    conn.execute("SELECT COUNT(*) FROM samples").fetchone()[0], 0
+                )
+            batch, wakes = self.recorder._collect_batch()
+            self.recorder._write_batch(batch, wakes)
+        finally:
+            store.insert_samples = original
+        self.assertEqual(calls["n"], 2)
+        self.assertEqual(self.recorder._retry_samples, [])
+        self.assertEqual(self.recorder._retry_wakes, [])
+        self.assertEqual(self.recorder._written, 1)
+        self.assertEqual(self.recorder._wakes_written, 1)
+        self.assertEqual(self.recorder._lost, 0)
+        with store.opened_read(self.path) as conn:
+            self.assertEqual(
+                conn.execute("SELECT COUNT(*) FROM samples").fetchone()[0], 1
+            )
+            self.assertEqual(
+                conn.execute("SELECT COUNT(*) FROM wakes").fetchone()[0], 1
+            )
+            self.assertEqual(
+                store.get_meta(conn, "last_full_state_ts"), "1234"
+            )
+
+    def test_the_run_loop_retries_the_same_rows_and_recovers(self):
+        original_insert = store.insert_samples
+        calls = {"n": 0}
+
+        def flaky(conn, rows):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise sqlite3.OperationalError("synthetic write error")
+            return original_insert(conn, rows)
+
+        real_time = recorder_module.time
+        recorder_module.time = types.SimpleNamespace(
+            time=time.time, sleep=lambda _seconds: None
+        )
+        store.insert_samples = flaky
+        self.recorder._queue.put(self._row())
+        self.recorder._wake_queue.put(self._wake())
+        thread = threading.Thread(target=self.recorder._run, daemon=True)
+        try:
+            thread.start()
+            deadline = time.time() + 5
+            while time.time() < deadline and self.recorder._written < 1:
+                time.sleep(0.01)
+            self.recorder._stop.set()
+            thread.join(3)
+        finally:
+            self.recorder._stop.set()
+            recorder_module.time = real_time
+            store.insert_samples = original_insert
+        self.assertGreaterEqual(calls["n"], 2)
+        self.assertEqual(self.recorder._written, 1)
+        self.assertEqual(self.recorder._lost, 0)
+        self.assertIsNone(self.recorder._last_error)
+        with store.opened_read(self.path) as conn:
+            self.assertEqual(
+                conn.execute("SELECT COUNT(*) FROM samples").fetchone()[0], 1
+            )
+            self.assertEqual(
+                conn.execute("SELECT COUNT(*) FROM wakes").fetchone()[0], 1
+            )
+
+    def test_the_final_drain_counts_what_it_cannot_write(self):
+        original = store.insert_samples
+        store.insert_samples = lambda conn, rows: (_ for _ in ()).throw(
+            sqlite3.OperationalError("synthetic final write error")
+        )
+        try:
+            self.recorder._queue.put(self._row())
+            self.recorder._drain()
+        finally:
+            store.insert_samples = original
+        self.assertEqual(self.recorder._lost, 1)
+        self.assertIn("synthetic final write error", self.recorder._last_error)
+        self.assertEqual(self.recorder._retry_samples, [])
+        self.assertEqual(self.recorder._retry_wakes, [])
 
 
 if __name__ == "__main__":

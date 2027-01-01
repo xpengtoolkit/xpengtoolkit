@@ -149,6 +149,68 @@ class OverviewTest(unittest.TestCase):
         self.assertEqual(self.overview["kpis"]["best_day"]["day"], "2026-12-11")
 
 
+class CurrencyCoverageTest(unittest.TestCase):
+    """Issue #83: mixed/unpriced totals are never relabelled as one currency."""
+
+    def test_mixed_currencies_make_the_combined_total_unavailable(self):
+        charges = [
+            dict(id="a", cost=10, currency="CHF", energy_kwh=10, started_at=1000),
+            dict(id="b", cost=10, currency="EUR", energy_kwh=10, started_at=2000),
+            dict(id="c", cost=None, currency=None, energy_kwh=10, started_at=3000),
+        ]
+        summary = analytics.cost_summary(charges, None)
+        self.assertIsNone(summary["total"])
+        self.assertTrue(summary["mixed"])
+        self.assertEqual(summary["by_currency"], {"CHF": 10.0, "EUR": 10.0})
+        self.assertEqual(summary["unpriced"], 1)
+        self.assertFalse(summary["complete"])
+        self.assertIsNone(analytics.cost_of(charges, None))
+
+    def test_a_saved_zero_is_kept_but_unpriced_coverage_is_flagged(self):
+        charges = [
+            dict(id="a", cost=0.0, currency="CHF", energy_kwh=10),
+            dict(id="b", cost=None, currency=None, energy_kwh=10),
+        ]
+        summary = analytics.cost_summary(charges, None)
+        self.assertEqual(summary["total"], 0.0)
+        self.assertEqual(summary["currency"], "CHF")
+        self.assertEqual(summary["unpriced"], 1)
+        self.assertFalse(summary["complete"])
+
+    def test_the_overview_does_not_label_mixed_currencies_as_one(self):
+        charges = [
+            dict(id="a", cost=10.0, currency="CHF", energy_kwh=10,
+                 started_at=1000, ended_at=2000, estimated=0),
+            dict(id="b", cost=10.0, currency="EUR", energy_kwh=10,
+                 started_at=2000, ended_at=3000, estimated=0),
+        ]
+        out = analytics.overview(
+            vin=VIN, name="Test", daily=[], trips=[], charges=charges,
+            totals={}, rate=None, currency="CHF", first_day="2026-01-01",
+            last_day="2026-01-01", usable_kwh=80, last_sample=None,
+            now=datetime(2026, 1, 1, tzinfo=timezone.utc), tz=timezone.utc,
+        )
+        kpis = out["kpis"]
+        self.assertIsNone(kpis["cost"])
+        self.assertIsNone(kpis["currency"])
+        self.assertTrue(kpis["cost_mixed"])
+        self.assertEqual(kpis["cost_by_currency"], {"CHF": 10.0, "EUR": 10.0})
+        self.assertEqual(kpis["cost_unpriced"], 0)
+
+    def test_rate_estimates_state_their_energy_basis_and_currency(self):
+        charges = [
+            dict(id="a", cost=None, currency=None, energy_kwh=10, started_at=1),
+            dict(id="b", cost=None, currency=None, energy_kwh=5, started_at=2),
+        ]
+        summary = analytics.cost_summary(charges, 0.30, "AUD")
+        self.assertEqual(summary["total"], 4.5)
+        self.assertEqual(summary["currency"], "AUD")
+        self.assertEqual(summary["saved"], 0)
+        self.assertEqual(summary["estimated"], 2)
+        self.assertEqual(summary["estimated_kwh"], 15.0)
+        self.assertTrue(summary["complete"])
+
+
 class ReportTest(unittest.TestCase):
     def test_months_aggregate_daily_rows(self):
         report = analytics.monthly_report(
@@ -163,7 +225,9 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(months[0]["distance_km"], 20.0)
         self.assertEqual(months[0]["cost"], 7.5)
 
-    def test_a_month_prices_each_charge_by_its_own_cost(self):
+    def test_a_month_does_not_add_a_foreign_saved_total_to_the_rate(self):
+        # Issue #83: 2.00 was entered in EUR while the rate is in AUD. The
+        # combined total is unavailable; each currency is reported separately.
         started = int(datetime(2026, 12, 10, 12, tzinfo=timezone.utc).timestamp())
         report = analytics.monthly_report(
             daily=[{"day": "2026-12-10", "distance_km": 10, "energy_kwh": 2,
@@ -176,8 +240,29 @@ class ReportTest(unittest.TestCase):
             rate=0.25, currency="AUD",
         )
         row = report["months"][0]
-        self.assertEqual(row["cost"], 7.0)   # 2.00 saved + 20 kWh x 0.25
+        self.assertIsNone(row["cost"])
+        self.assertIsNone(row["currency"])
+        self.assertTrue(row["cost_mixed"])
+        self.assertEqual(row["cost_by_currency"], {"AUD": 5.0, "EUR": 2.0})
+        self.assertEqual(row["cost_estimated_kwh"], 20.0)
+
+    def test_a_single_currency_month_keeps_the_total_and_its_currency(self):
+        started = int(datetime(2026, 12, 10, 12, tzinfo=timezone.utc).timestamp())
+        report = analytics.monthly_report(
+            daily=[{"day": "2026-12-10", "distance_km": 10, "energy_kwh": 2,
+                    "charge_kwh": 20, "trips": 1, "charges": 2}],
+            trips=[],
+            charges=[
+                dict(charge(started=started, energy=10), cost=2.0, currency="AUD"),
+                charge(started=started + 86400, energy=20),
+            ],
+            rate=0.25, currency="AUD",
+        )
+        row = report["months"][0]
+        self.assertEqual(row["cost"], 7.0)
         self.assertEqual(row["currency"], "AUD")
+        self.assertFalse(row["cost_mixed"])
+        self.assertEqual(row["cost_unpriced"], 0)
 
     def test_a_saved_total_lands_in_its_local_month(self):
         # 23:30 UTC on 30 Nov is already 1 Dec in UTC+2.

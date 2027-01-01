@@ -20,7 +20,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable
 
 _LOGGER = logging.getLogger(__name__)
@@ -255,19 +255,53 @@ def download(
     return total
 
 
+def parse_utc(value: str | None) -> datetime | None:
+    """Parse an API timestamp as an aware UTC instant (issue #75).
+
+    Comparing the raw ISO strings is wrong when offsets differ or fractional
+    seconds appear; the watermark is an instant, so compare instants.
+    """
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _format_utc(value: datetime) -> str:
+    return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def watermark_after(items: Iterable[ExportFile]) -> str | None:
     """The newest ``updated_at`` seen, minus the documented overlap."""
     stamps = [
-        item.updated_at for item in items if item.updated_at
+        parsed for item in items
+        if (parsed := parse_utc(item.updated_at)) is not None
     ]
     if not stamps:
         return None
-    newest = max(stamps)
-    try:
-        parsed = datetime.fromisoformat(newest.replace("Z", "+00:00"))
-    except ValueError:
-        return newest
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    parsed = parsed.timestamp() - WATERMARK_OVERLAP_SECONDS
-    return datetime.fromtimestamp(parsed, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return _format_utc(
+        max(stamps) - timedelta(seconds=WATERMARK_OVERLAP_SECONDS)
+    )
+
+
+def watermark_before(items: Iterable[ExportFile]) -> str | None:
+    """A boundary just before the *oldest* row, so that row is listed again.
+
+    Used for a downloadable file whose download/import failed (issue #75): the
+    next pull starts at or before it and can retry it without moving the
+    boundary past it. None when no row names a parseable time.
+    """
+    stamps = [
+        parsed for item in items
+        if (parsed := parse_utc(item.updated_at)) is not None
+    ]
+    if not stamps:
+        return None
+    return _format_utc(
+        min(stamps) - timedelta(seconds=WATERMARK_OVERLAP_SECONDS)
+    )

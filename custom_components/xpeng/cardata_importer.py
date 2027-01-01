@@ -29,6 +29,7 @@ import os
 import queue
 import re
 import shutil
+import sqlite3
 import threading
 import time
 import zipfile
@@ -615,6 +616,7 @@ class CardataImporter:
             return None
         result: dict[str, Any] = {
             "checked": 0, "downloaded": 0, "skipped": 0, "error": None,
+            "incomplete": False, "unresolved": 0, "pages": 0,
         }
         base = cardata_evconduit.normalize_base(self.evconduit_url)
         try:
@@ -637,9 +639,16 @@ class CardataImporter:
 
         cursor: str | None = None
         seen_items: list[cardata_evconduit.ExportFile] = []
-        for _ in range(cardata_evconduit.MAX_PAGES):
+        # Downloadable items whose download/import failed. The watermark may
+        # not pass them: they stay discoverable so the next pull retries them
+        # (issue #75). Successful ids are in `seen` and are not downloaded again.
+        unresolved: list[cardata_evconduit.ExportFile] = []
+        complete = True
+        used_cursors: set[str | None] = {None}
+        pages = 0
+        while pages < cardata_evconduit.MAX_PAGES:
             try:
-                items, has_more, cursor = cardata_evconduit.fetch_page(
+                items, has_more, next_cursor = cardata_evconduit.fetch_page(
                     base,
                     self.evconduit_key,
                     updated_since=watermark,
@@ -648,7 +657,9 @@ class CardataImporter:
                 )
             except cardata_evconduit.EvconduitError as err:
                 result["error"] = str(err)
+                complete = False
                 break
+            pages += 1
             seen_items.extend(items)
             result["checked"] += len(items)
 
@@ -672,6 +683,7 @@ class CardataImporter:
                     os.replace(target, final)
                 except cardata_evconduit.EvconduitError as err:
                     result["error"] = str(err)
+                    unresolved.append(item)
                     try:
                         os.unlink(target)
                     except OSError:
@@ -679,6 +691,7 @@ class CardataImporter:
                     continue
                 except OSError as err:
                     result["error"] = f"{type(err).__name__}: {err}"
+                    unresolved.append(item)
                     continue
 
                 # The normal import path moves the file and attaches GPS.
@@ -693,11 +706,67 @@ class CardataImporter:
                         or self._last_error
                         or f"import failed for {item.id}"
                     )
+                    unresolved.append(item)
 
-            if not has_more or not cursor:
+            if not has_more:
                 break
+            if not next_cursor:
+                complete = False
+                result["error"] = result["error"] or (
+                    "EVConduit listing incomplete: has_more without a cursor"
+                )
+                break
+            if next_cursor in used_cursors:
+                complete = False
+                result["error"] = result["error"] or (
+                    "EVConduit listing incomplete: cursor repeated"
+                )
+                break
+            used_cursors.add(next_cursor)
+            cursor = next_cursor
+        else:
+            # The while ended because the fixed page cap was reached while the
+            # API still had more pages. Unseen rows may lie beyond it.
+            complete = False
+            result["error"] = result["error"] or (
+                "EVConduit listing incomplete: page limit reached"
+            )
 
-        new_watermark = cardata_evconduit.watermark_after(seen_items)
+        result["pages"] = pages
+        result["incomplete"] = not complete
+        result["unresolved"] = len(unresolved)
+
+        new_watermark: str | None = None
+        if complete:
+            new_watermark = cardata_evconduit.watermark_after(seen_items)
+            if unresolved:
+                # Cap the boundary just before the oldest unresolved file so
+                # that file is returned again. A file without a usable
+                # timestamp holds the existing boundary (no progress).
+                if any(
+                    cardata_evconduit.parse_utc(item.updated_at) is None
+                    for item in unresolved
+                ):
+                    new_watermark = None
+                    cap = None
+                else:
+                    cap = cardata_evconduit.watermark_before(unresolved)
+                if cap is None:
+                    new_watermark = None
+                else:
+                    candidate = cardata_evconduit.parse_utc(new_watermark)
+                    cap_dt = cardata_evconduit.parse_utc(cap)
+                    if candidate is None or cap_dt < candidate:
+                        new_watermark = cap
+            current_dt = cardata_evconduit.parse_utc(watermark)
+            new_dt = cardata_evconduit.parse_utc(new_watermark)
+            if new_dt is None or (
+                current_dt is not None and new_dt <= current_dt
+            ):
+                # Never move the stored boundary backwards, and do not write a
+                # no-op. A partial traversal writes no boundary at all.
+                new_watermark = None
+        # else: hold the existing watermark until every page was enumerated.
         try:
             with cardata_store.opened(self.store_path) as conn:
                 if new_watermark:
@@ -730,8 +799,10 @@ class CardataImporter:
     @property
     def stats(self) -> dict[str, Any]:
         pending = 0
+        history_available = True
+        history_error: str | None = None
         try:
-            with cardata_store.opened(self.store_path) as conn:
+            with cardata_store.opened_read(self.store_path) as conn:
                 # The history is a list of import runs, newest run first. It used
                 # to be capped at 10, which showed only the last batch - in one
                 # real folder that was nine September files and hid October to
@@ -742,10 +813,20 @@ class CardataImporter:
                 imported_charges = cardata_store.imported_charge_count(conn, self.vin)
                 archive_samples = cardata_store.export_sample_count(conn, self.vin)
                 gps_tracks = cardata_store.gps_track_count(conn, self.vin)
-        except Exception:  # noqa: BLE001 - status must not raise
+        except Exception as err:  # noqa: BLE001 - status must not raise
+            # Issue #85: a busy, missing or unreadable store must not look like
+            # a genuinely empty history. Keep the zero placeholders for shape,
+            # but say so explicitly.
             history, imports_total = [], 0
             imported_trips, imported_charges, archive_samples = 0, 0, 0
             gps_tracks = 0
+            history_available = False
+            if isinstance(err, cardata_store.StoreUnavailableError):
+                history_error = f"unavailable: {err}"
+            elif isinstance(err, sqlite3.OperationalError):
+                history_error = f"database busy: {err}"
+            else:
+                history_error = f"{type(err).__name__}: {err}"
         try:
             pending = len(self._pending_files())
         except OSError:
@@ -773,6 +854,8 @@ class CardataImporter:
                 "last": self._evconduit_last,
             },
             "last_error": self._last_error,
+            "history_available": history_available,
+            "history_error": history_error,
             "directory": self.directory,
             "history": history,
             "imports": imports_total,
@@ -846,7 +929,7 @@ class CardataImporter:
         if not pending:
             return
         try:
-            with cardata_store.opened(self.store_path) as conn:
+            with cardata_store.opened_read(self.store_path) as conn:
                 for path in pending:
                     digest = _digest(path)
                     if not cardata_store.import_seen(conn, digest):

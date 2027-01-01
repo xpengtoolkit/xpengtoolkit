@@ -44,11 +44,21 @@ segmentation fix repairs history instead of needing a migration.
 
 * **A trip** is a run of moving samples. Two runs separated by less than ten
   minutes are one drive (a red light is not the end of a trip); a trip under
-  90 s or 300 m is noise. Distance uses the odometer when both ends have it,
-  otherwise the sampled speed.
+  90 s or 300 m is noise. Distance uses the odometer when both ends have it —
+  a freshly confirmed unchanged reading is evidence of no travel, not a reason
+  to fall back to speed. Without an odometer, speed is integrated only across
+  short intervals whose two ends were observed moving, so explicit stops and
+  sparse samples do not invent distance; moving time is bounded the same way
+  (issue #80). A network outage stays one trip when the odometer advanced at a
+  car-like rate across it, and that real distance is kept.
 * **A charge** is a run of charging samples, merged across gaps up to fifteen
   minutes. A session under 0.3 kWh is a top-up blip, not a charge. Above 20 kW
-  peak it is marked DC.
+  peak it is marked DC. The charger-power integral counts only intervals whose
+  two ends were actually observed charging: an idle/unknown sample inside a
+  session is a boundary, never bridged by the next charging sample's power.
+  The session records `coverage` (the fraction of its time with valid charging
+  power) and stays `estimated` when that coverage is below 90 %, even if the
+  SoC estimate happens to agree (issue #74).
 * **Days** are the household's local days (`hass.config.time_zone`), never UTC: a
   07:00 Sydney commute must not land on the previous day's chart.
 
@@ -75,6 +85,11 @@ Three rules keep the reading honest:
   2 %/h even with X-Guard recording, so a faster drop means a drive the push
   stream never described; the session is listed as "likely a drive" and left out
   of the totals.
+* **Midnight is Home Assistant's midnight.** The accumulator rolls over and
+  records its reset metadata in `hass.config.time_zone` with that date's IANA
+  offset, so DST-change days are not an hour out. A SoC drop spanning midnight
+  has no evidence for a precise day and is re-baselined instead of being
+  attributed to today (issue #86).
 
 The comparison is an association, not proof: X-Guard, the socket and the climate
 often run together, and nobody switches them at random. The page says so.
@@ -114,7 +129,8 @@ The panel states this in the UI where it matters:
   measurement the car does not report here. The Battery tab shows charge habits,
   AC/DC mix and range instead of an invented number.
 * **GPS tracks depend on the car reporting positions.** A trip with no fix says so
-  rather than drawing a straight line.
+  rather than drawing a straight line. A single position is shown as a marker
+  and is not called a complete route (issue #82).
 
 ## Backfill from a Data Act export
 
@@ -131,7 +147,10 @@ the ZIP you already have.
 
 **Two ways in.**
 
-1. **Upload** it on the Backfill tab of the panel (max 250 MB).
+1. **Upload** it on the Backfill tab of the panel (max 250 MB). Uploads are
+   staged in a private temporary directory under `.uploads`, published under a
+   name no concurrent upload can overwrite, and queued once complete
+   (issue #81).
 2. **Drop it in the watched folder**, default `/share/xpeng-data/`. The folder is
    scanned at startup and every 15 minutes, and a **Scan now** button forces it.
 
@@ -211,7 +230,11 @@ importer lists `GET /api/v1/xpeng/export-files`, skips windows already recorded
 (including the newest day), downloads the rest through the returned signed URL,
 and imports them. Only that read-only listing is called; the signed download
 needs no key. The key is stored in the config entry and can be removed from the
-panel.
+panel. The persisted watermark never advances past a downloadable file whose
+download or import failed, and a partial page traversal (missing/repeated
+cursor or the page cap) persists no boundary at all and reports the pull as
+incomplete; the successful IDs are still kept so they are not downloaded again
+(issue #75).
 
 **GPS tracks for backfilled trips.** The export has no coordinates, so a
 backfilled trip has no map of its own. If GPSLogger writes its database (by
@@ -244,6 +267,15 @@ The database is inside the Home Assistant config directory, so it is included in
 a normal Home Assistant backup. Keep it out of cloud sync folders if you do not
 want location history synced.
 
+Schema upgrades run in one transaction and the schema version only advances
+after every required column has been verified; a failed ALTER is retried on the
+next start instead of being certified, and a database written by a newer
+integration version is refused without changing its metadata (issue #84).
+Status and analytics use a read-only connection: they neither create the file
+nor write metadata, so an active writer does not make the history look empty,
+and a missing or busy store is reported as unavailable rather than as zero rows
+(issue #85).
+
 ## Setting an energy rate
 
 The Cost figures need a price per kWh. On the Overview tab, when no rate is set,
@@ -261,8 +293,12 @@ it empty and save to go back to the configured rate. The figure is stored on the
 charge row and kept across the live rebuild (matched by charge id) and across a
 ZIP replacement of the same session (issues #70, #72), and the
 totals — Charging, the Overview cost KPI and the monthly report — add up each
-charge's own cost where one is saved and the rate where none is. Saving is
-admin-only, like the rate itself.
+charge's own cost where one is saved and the rate where none is. Saved totals
+keep the currency they were entered in: if the rows span more than one currency
+the combined total is shown as unavailable, with the per-currency sums beside
+it, and unpriced charges are counted rather than silently treated as zero. The
+API also carries how many entries are rate-based estimates and the kWh they
+cover (issue #83). Saving is admin-only, like the rate itself.
 
 ## Turning it off
 

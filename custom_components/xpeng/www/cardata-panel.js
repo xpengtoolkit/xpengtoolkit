@@ -108,6 +108,11 @@
       "Cost": "Coût",
       "Set an energy rate": "Définir un tarif de l'énergie",
       "saved charge totals or the rate": "totaux saisis ou tarif",
+      "costs in more than one currency": "coûts en plusieurs devises",
+      "{n} charges without a price": "{n} charges sans prix",
+      "includes rate-based estimates on {n} kWh": "inclut des estimations au tarif sur {n} kWh",
+      "mixed": "mixte",
+      "one recorded position": "une position enregistrée",
       "Range": "Autonomie",
       "Odometer": "Compteur kilométrique",
       "Charging at": "En charge à",
@@ -550,7 +555,7 @@
   }
 
   function trackMap(points) {
-    if (!points || points.length < 2) {
+    if (!points || points.length < 1) {
       return `<div class="empty">${t("This trip has no GPS track. The car did not report a position while it was sampled.")}</div>`;
     }
     const width = 760, height = 320, pad = 22;
@@ -941,8 +946,14 @@
             <div class="kpi-label">${t("Cost")}</div>
             <div class="kpi-value">${kpis.cost === null ? "–" : num(kpis.cost, 2)}<span class="kpi-unit">${esc(kpis.currency || "")}</span></div>
             <div class="kpi-note">${kpis.cost === null
-              ? `<button class="link" data-set-rate>${t("Set an energy rate")}</button>`
-              : t("saved charge totals or the rate")}</div>
+              ? (kpis.cost_mixed
+                ? t("costs in more than one currency")
+                : `<button class="link" data-set-rate>${t("Set an energy rate")}</button>`)
+              : (kpis.cost_unpriced
+                ? t("{n} charges without a price", { n: num(kpis.cost_unpriced) })
+                : (kpis.cost_estimated
+                  ? t("includes rate-based estimates on {n} kWh", { n: num(kpis.cost_estimated_kwh, 1) })
+                  : t("saved charge totals or the rate")))}</div>
           </div>
         </section>
 
@@ -1011,7 +1022,7 @@
         <section class="kpis small">
           ${kpi(t("Charges"), num(totals.charges), "", `${num(totals.ac)} AC · ${num(totals.dc)} DC`)}
           ${kpi(t("Energy"), num(totals.energy_kwh, 0), "kWh")}
-          ${kpi(t("Cost"), totals.cost === null ? "–" : num(totals.cost, 2), data.currency || "", data.rate ? t("saved totals or {rate}/kWh", { rate: num(data.rate, 3) }) : t("saved totals, or set a rate"))}
+          ${kpi(t("Cost"), totals.cost === null ? "–" : num(totals.cost, 2), totals.cost === null ? "" : (data.currency || ""), totals.cost_mixed ? t("costs in more than one currency") : (totals.cost_unpriced ? t("{n} charges without a price", { n: num(totals.cost_unpriced) }) : (data.rate ? t("saved totals or {rate}/kWh", { rate: num(data.rate, 3) }) : t("saved totals, or set a rate"))))}
         </section>
         <section class="card">
           <div class="card-head"><h2>${t("Charging sessions")}</h2><span class="muted">${t("{n} recorded", { n: charges.length })}</span></div>
@@ -1468,7 +1479,7 @@
               <td>${num(month.charge_kwh, 1)} kWh</td>
               <td>${num(month.trips)}</td>
               <td>${num(month.charges)}</td>
-              <td>${month.cost === null ? "–" : esc(money(month.cost, data.currency))}</td>
+              <td>${month.cost === null ? (month.cost_mixed ? t("mixed") : "–") : esc(money(month.cost, month.currency || data.currency))}</td>
             </tr>`).join("")}</tbody>
           </table>` : `<div class="empty">${t("A month appears once it has a trip or a charge.")}</div>`}
         </section>`;
@@ -1568,7 +1579,7 @@
           ${kpi(t("Battery"), trip.soc_start === null ? "–" : `${num(trip.soc_start)}% → ${num(trip.soc_end)}%`, "")}
         </section>
         <section class="card">
-          <div class="card-head"><h2>${t("Route")}</h2><span class="muted">${trip.track_source === "gpslogger" ? t("from GPSLogger") : trip.track_complete ? t("from recorded positions") : t("no positions recorded")}</span></div>
+          <div class="card-head"><h2>${t("Route")}</h2><span class="muted">${trip.track_source === "gpslogger" ? t("from GPSLogger") : trip.track_complete ? t("from recorded positions") : ((trip.track || []).length === 1 ? t("one recorded position") : t("no positions recorded"))}</span></div>
           ${(trip.track || []).length >= 2
             ? `<div class="map" data-map></div>
                <div class="map-fallback" data-map-fallback hidden>${trackMap(trip.track)}</div>

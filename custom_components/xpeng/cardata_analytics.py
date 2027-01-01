@@ -82,23 +82,84 @@ def charge_cost(charge: Mapping[str, Any], rate: float | None) -> float | None:
     return round(energy * rate, 2)
 
 
-def cost_of(charges: Iterable[Mapping[str, Any]], rate: float | None) -> float | None:
-    """Total cost of the charges: the sum of each charge's own cost.
+def cost_summary(
+    charges: Iterable[Mapping[str, Any]],
+    rate: float | None,
+    currency: str | None = None,
+) -> dict[str, Any]:
+    """Cost totals split by confirmed currency, with their coverage stated.
+
+    Issue #83: saved totals can be in different currencies (the owner edited
+    them, or the configured currency changed), and a charge can have no price.
+    Summing them under one label is wrong. Each saved total keeps its own
+    currency; rate-based estimates are in the configured currency. When more
+    than one currency is present the combined total is unavailable (None) and
+    ``by_currency`` carries the honest per-currency sums; ``unpriced`` and
+    ``estimated`` say how complete the figure is.
+    """
+    rows = list(charges)
+    saved_currencies = {
+        str(charge.get("currency") or "").strip()
+        for charge in rows
+        if _f(charge.get("cost")) is not None
+    }
+    if currency is not None:
+        display = str(currency).strip()
+    elif len(saved_currencies) == 1:
+        # Legacy two-argument callers: a sole saved currency is also the
+        # sensible rate currency. Mixed stored currencies remain mixed.
+        display = next(iter(saved_currencies))
+    else:
+        display = ""
+    totals: dict[str, float] = {}
+    saved_count = 0
+    estimated_count = 0
+    unpriced = 0
+    estimated_kwh = 0.0
+    for charge in rows:
+        saved = _f(charge.get("cost"))
+        if saved is not None:
+            code = str(charge.get("currency") or display).strip()
+            totals[code] = totals.get(code, 0.0) + round(saved, 2)
+            saved_count += 1
+            continue
+        energy = _f(charge.get("energy_kwh")) or 0.0
+        if rate and rate > 0 and energy > 0:
+            totals[display] = totals.get(display, 0.0) + round(energy * rate, 2)
+            estimated_count += 1
+            estimated_kwh += energy
+        else:
+            unpriced += 1
+    by_currency = {
+        code: round(value, 2) for code, value in sorted(totals.items())
+    }
+    only = next(iter(by_currency)) if len(by_currency) == 1 else None
+    total = by_currency[only] if only is not None else None
+    return {
+        "total": total,
+        "currency": only,
+        "by_currency": by_currency,
+        "mixed": len(by_currency) > 1,
+        "unpriced": unpriced,
+        "saved": saved_count,
+        "estimated": estimated_count,
+        "estimated_kwh": round(estimated_kwh, 2),
+        "complete": unpriced == 0 and len(by_currency) <= 1,
+    }
+
+
+def cost_of(
+    charges: Iterable[Mapping[str, Any]],
+    rate: float | None,
+    currency: str | None = None,
+) -> float | None:
+    """Total cost of the charges in one currency, or None if mixed/unpriced.
 
     A charge with a saved total contributes that (0 for a free charge); one
-    without uses the flat household rate. None only when nothing can be priced.
+    without uses the flat household rate in ``currency``. None when nothing can
+    be priced or when the rows span more than one currency (issue #83).
     """
-    priced = 0.0
-    seen = False
-    for charge in charges:
-        value = charge_cost(charge, rate)
-        if value is None:
-            continue
-        seen = True
-        priced += value
-    if not seen:
-        return None
-    return round(priced, 2)
+    return cost_summary(charges, rate, currency)["total"]
 
 
 def by_day(
@@ -177,7 +238,8 @@ def overview(
     charged = sum(day["charge_kwh"] for day in series)
     trips_in_range = [t for t in trips if _f(t.get("distance_km")) is not None]
     consumption_kwh_100km = consumption(trips_in_range)
-    period_cost = cost_of(charges, rate)
+    cost = cost_summary(charges, rate, currency)
+    period_cost = cost["total"]
     best = max(series, key=lambda day: day["distance_km"], default=None)
 
     recent_trips = sorted(
@@ -198,7 +260,14 @@ def overview(
             "consumption_kwh_100km": consumption_kwh_100km,
             "charges": sum(day["charges"] for day in series),
             "cost": period_cost,
-            "currency": currency if period_cost is not None else None,
+            "currency": cost["currency"] if period_cost is not None else None,
+            "cost_by_currency": cost["by_currency"],
+            "cost_mixed": cost["mixed"],
+            "cost_complete": cost["complete"],
+            "cost_unpriced": cost["unpriced"],
+            "cost_saved": cost["saved"],
+            "cost_estimated": cost["estimated"],
+            "cost_estimated_kwh": cost["estimated_kwh"],
             "best_day": best,
         },
         "lifetime": {
@@ -400,12 +469,22 @@ def monthly_report(
         row["energy_kwh"] = round(row["energy_kwh"], 1)
         row["charge_kwh"] = round(row["charge_kwh"], 1)
         priced = by_month.get(str(row["month"])) or []
-        cost = cost_of(priced, rate)
-        if cost is None and not priced and rate and rate > 0:
-            cost = round(row["charge_kwh"] * rate, 2)
-        if cost is not None:
-            row["cost"] = cost
+        summary = cost_summary(priced, rate, currency)
+        row["cost"] = summary["total"]
+        row["currency"] = summary["currency"]
+        row["cost_by_currency"] = summary["by_currency"]
+        row["cost_mixed"] = summary["mixed"]
+        row["cost_unpriced"] = summary["unpriced"]
+        row["cost_estimated"] = summary["estimated"]
+        row["cost_estimated_kwh"] = summary["estimated_kwh"]
+        if summary["total"] is None and not priced and rate and rate > 0:
+            # No charge rows survive (old rows pruned): price the day rollup
+            # at the configured rate, and say it is a rate estimate.
+            row["cost"] = round(row["charge_kwh"] * rate, 2)
             row["currency"] = currency
+            row["cost_mixed"] = False
+            row["cost_by_currency"] = {currency: row["cost"]}
+            row["cost_estimated_kwh"] = round(row["charge_kwh"], 2)
     monthly_trips = [t for t in trips if _f(t.get("energy_kwh")) is not None]
     return {
         "months": sorted(months.values(), key=lambda row: row["month"], reverse=True),

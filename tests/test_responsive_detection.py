@@ -52,6 +52,52 @@ class DriveDataFlag(unittest.TestCase):
         self.assertTrue(calls[-1]["has_drive_data"])
 
 
+class PositionFreshnessFlags(unittest.TestCase):
+    """Issue #76: a merged partial's cached GPS is not a new observation."""
+
+    CACHED = {
+        "code": 200,
+        "instant": {"charge": {"battery_soc": 64}},
+        "interval": {"drive": {
+            "latitude": 10.0, "longitude": 20.0, "coordValid": True,
+        }},
+    }
+
+    def test_an_energy_only_partial_carries_the_old_pair_but_no_fresh_fix(self):
+        client, calls = _client(self.CACHED)
+        client._on_message(None, None, _Msg(_state(
+            instant={"charge": {"battery_soc": 65}}
+        )))
+        self.assertEqual(len(calls), 1)
+        self.assertFalse(calls[-1]["has_fresh_position"])
+        self.assertFalse(calls[-1]["has_interval_drive"])
+        drive = calls[-1]["msg_content"]["interval"]["drive"]
+        self.assertEqual((drive["latitude"], drive["longitude"]), (10.0, 20.0))
+
+    def test_a_partial_reporting_the_same_coordinates_is_a_new_fix(self):
+        client, calls = _client(self.CACHED)
+        client._on_message(None, None, _Msg(_state(
+            instant={"charge": {"battery_soc": 65}},
+            interval={"drive": {
+                "latitude": 10.0, "longitude": 20.0, "coordValid": True,
+            }},
+        )))
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(calls[-1]["has_fresh_position"])
+        self.assertTrue(calls[-1]["has_interval_drive"])
+
+    def test_a_half_coordinate_update_keeps_the_last_complete_pair(self):
+        client, calls = _client(self.CACHED)
+        client._on_message(None, None, _Msg(_state(
+            instant={"charge": {"battery_soc": 65}},
+            interval={"drive": {"latitude": 11.0}},
+        )))
+        self.assertEqual(len(calls), 1)
+        self.assertFalse(calls[-1]["has_fresh_position"])
+        drive = calls[-1]["msg_content"]["interval"]["drive"]
+        self.assertEqual((drive["latitude"], drive["longitude"]), (10.0, 20.0))
+
+
 class IntervalDriveFlag(unittest.TestCase):
     """The car's speed as it sets off comes only in the interval (issue #51)."""
 

@@ -108,9 +108,14 @@ class CardataRecorder:
         self._last_full_at: float | None = None
         self._pending_last_full: int | None = None
         self._last_wake_ts: int | None = None
+        # Issue #77: a failed transaction keeps its bounded batch here and is
+        # retried before anything new is dequeued. Only one batch is ever held.
+        self._retry_samples: list[dict[str, Any]] = []
+        self._retry_wakes: list[dict[str, Any]] = []
         self._wakes_written = 0
         self._dropped = 0
         self._written = 0
+        self._lost = 0
         self._last_write: float | None = None
         self._last_error: str | None = None
         self._started_at = int(time.time())
@@ -336,46 +341,80 @@ class CardataRecorder:
 
     # ── the writer thread ──────────────────────────────────
 
+    def _collect_batch(
+        self,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """The next bounded batch; a failed previous one is retried first."""
+        if self._retry_samples or self._retry_wakes:
+            return list(self._retry_samples), list(self._retry_wakes)
+        batch: list[dict[str, Any]] = []
+        wakes: list[dict[str, Any]] = []
+        try:
+            batch.append(self._queue.get(timeout=1.0))
+        except queue.Empty:
+            pass
+        while len(batch) < 200:
+            try:
+                batch.append(self._queue.get_nowait())
+            except queue.Empty:
+                break
+        while len(wakes) < 200:
+            try:
+                wakes.append(self._wake_queue.get_nowait())
+            except queue.Empty:
+                break
+        return batch, wakes
+
+    def _write_batch(
+        self, batch: list[dict[str, Any]], wakes: list[dict[str, Any]]
+    ) -> None:
+        """Commit one batch; counters and markers advance only after commit.
+
+        On any failure the batch is retained for the next attempt (issue #77).
+        ``INSERT OR IGNORE``'s stable primary keys make a retry after an
+        ambiguous commit harmless.
+        """
+        pending_full = self._pending_last_full
+        if not batch and not wakes and pending_full is None:
+            return
+        try:
+            with cardata_store.opened(self.store_path) as conn:
+                written = cardata_store.insert_samples(conn, batch) if batch else 0
+                wakes_written = cardata_store.insert_wakes(conn, wakes)
+                if pending_full is not None:
+                    cardata_store.set_meta(
+                        conn, "last_full_state_ts", str(pending_full)
+                    )
+            # The with-block above has committed by the time we get here.
+            self._written += written
+            self._wakes_written += wakes_written
+            if pending_full is not None and self._pending_last_full == pending_full:
+                self._pending_last_full = None
+            self._retry_samples.clear()
+            self._retry_wakes.clear()
+            self._last_write = time.time()
+        except Exception:
+            if batch or wakes:
+                self._retry_samples = list(batch)
+                self._retry_wakes = list(wakes)
+            raise
+
     def _run(self) -> None:
         next_derive = 0.0
         next_prune = time.time() + PRUNE_INTERVAL_SECONDS
         while not self._stop.is_set():
-            batch: list[dict[str, Any]] = []
-            wakes: list[dict[str, Any]] = []
             try:
-                batch.append(self._queue.get(timeout=1.0))
-            except queue.Empty:
-                pass
-            while len(batch) < 200:
-                try:
-                    batch.append(self._queue.get_nowait())
-                except queue.Empty:
-                    break
-            while len(wakes) < 200:
-                try:
-                    wakes.append(self._wake_queue.get_nowait())
-                except queue.Empty:
-                    break
-            now = time.time()
-            try:
-                if batch or wakes:
-                    with cardata_store.opened(self.store_path) as conn:
-                        written = cardata_store.insert_samples(conn, batch) if batch else 0
-                        self._wakes_written += cardata_store.insert_wakes(conn, wakes)
-                        if self._pending_last_full is not None:
-                            cardata_store.set_meta(
-                                conn, "last_full_state_ts",
-                                str(self._pending_last_full),
-                            )
-                            self._pending_last_full = None
-                    self._written += written
-                    self._last_write = now
+                batch, wakes = self._collect_batch()
+                now = time.time()
+                self._write_batch(batch, wakes)
                 if now >= next_derive:
                     self._rebuild(now)
                     next_derive = now + DERIVE_INTERVAL_SECONDS
                 if now >= next_prune:
                     self._prune(now)
                     next_prune = now + PRUNE_INTERVAL_SECONDS
+                # Only a loop that got here (including a successful retry)
+                # clears the failure evidence.
                 self._last_error = None
             except Exception as err:  # noqa: BLE001 - the recorder must never die
                 self._last_error = f"{type(err).__name__}: {err}"
@@ -385,13 +424,13 @@ class CardataRecorder:
 
     def _drain(self) -> None:
         """Write what is still queued when the recorder is stopped."""
-        rows: list[dict[str, Any]] = []
+        rows: list[dict[str, Any]] = list(self._retry_samples)
+        wakes: list[dict[str, Any]] = list(self._retry_wakes)
         while True:
             try:
                 rows.append(self._queue.get_nowait())
             except queue.Empty:
                 break
-        wakes: list[dict[str, Any]] = []
         while True:
             try:
                 wakes.append(self._wake_queue.get_nowait())
@@ -400,17 +439,18 @@ class CardataRecorder:
         if not rows and not wakes and self._pending_last_full is None:
             return
         try:
-            with cardata_store.opened(self.store_path) as conn:
-                self._written += cardata_store.insert_samples(conn, rows)
-                self._wakes_written += cardata_store.insert_wakes(conn, wakes)
-                if self._pending_last_full is not None:
-                    cardata_store.set_meta(
-                        conn, "last_full_state_ts", str(self._pending_last_full)
-                    )
-                    self._pending_last_full = None
-            self._last_write = time.time()
+            self._write_batch(rows, wakes)
         except Exception as err:  # noqa: BLE001
-            _LOGGER.warning("XPENG cardata final flush failed: %s", err)
+            # There is no next iteration at shutdown: count what is now
+            # permanently lost and keep the error visible in the stats.
+            self._lost += len(rows) + len(wakes)
+            self._retry_samples.clear()
+            self._retry_wakes.clear()
+            self._last_error = f"{type(err).__name__}: {err}"
+            _LOGGER.warning(
+                "XPENG cardata final flush failed (%s samples, %s wakes lost): %s",
+                len(rows), len(wakes), err,
+            )
 
     def _rebuild(self, now: float) -> None:
         """Re-derive the last few days from their samples, idempotently."""
@@ -489,6 +529,8 @@ class CardataRecorder:
             "written": self._written,
             "wakes": self._wakes_written,
             "dropped": self._dropped,
+            "lost": self._lost,
+            "pending_retry": len(self._retry_samples) + len(self._retry_wakes),
             "last_write": self._last_write,
             "last_error": self._last_error,
             "queued": self._queue.qsize(),

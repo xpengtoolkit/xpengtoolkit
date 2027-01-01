@@ -346,13 +346,34 @@ def with_previous_fix(state: Any, previous_state: Any = None) -> Any:
     return {**state, "msg_content": {**content, "interval": interval}}
 
 
+def _position_reported(state: Any) -> bool:
+    """Whether *state* carries a position from its own frame.
+
+    Issue #76: a partial merged onto a full state keeps the baseline's
+    interval.drive. The MQTT client records the frame's own provenance in
+    ``has_fresh_position``; when that is absent (direct callers of the pure
+    module), a partial without its own interval drive block did not report a
+    position. A restored/full state without those flags is treated as a real
+    observation, as before.
+    """
+    if not isinstance(state, dict):
+        return True
+    explicit = state.get("has_fresh_position")
+    if isinstance(explicit, bool):
+        return explicit
+    if state.get("frame_kind") == "partial" and not state.get("has_interval_drive"):
+        return False
+    return True
+
+
 class FixTracker:
     """The last position that was actually a fix, and how old it is.
 
     Fed every accepted state *after* :func:`with_previous_fix`, so an invalid
     frame reports the carried-forward position and does not look fresher than
     it is. ``fixed_at`` only moves when a frame marks the fix valid (or says
-    nothing about validity and carries usable coordinates).
+    nothing about validity and carries usable coordinates) AND the position
+    came from that frame, not from a merged/retained baseline (issue #76).
     """
 
     def __init__(self) -> None:
@@ -367,19 +388,33 @@ class FixTracker:
             return None
         return (self.latitude, self.longitude)
 
-    def observe(self, state: Any, now: float | None = None) -> None:
+    def observe(
+        self,
+        state: Any,
+        now: float | None = None,
+        *,
+        position_reported: bool | None = None,
+    ) -> None:
         """Record one accepted state's validity and, if usable, its position.
 
         ``now`` is where the fix came from in wall-clock seconds; None records
         the position without claiming a timestamp (used when restoring a cached
-        state whose age is unknown).
+        state whose age is unknown). ``position_reported`` is whether the
+        position came from the frame's own payload (issue #76); when None it is
+        inferred from the frame's provenance flags.
         """
         self.coord_valid = coord_valid(state)
         found = position(state)
         if found is None:
             return
         self.latitude, self.longitude = found
-        if self.coord_valid is not False and now is not None:
+        if position_reported is None:
+            position_reported = _position_reported(state)
+        if (
+            position_reported
+            and self.coord_valid is not False
+            and now is not None
+        ):
             self.fixed_at = now
 
     def age_seconds(self, now: float) -> float | None:

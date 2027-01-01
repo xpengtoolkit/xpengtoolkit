@@ -34,6 +34,14 @@ odometer, speed, position and heading, charger power, charging/plugged flags,
 gear, cabin temperature and the four tyre pressures. Trips, charges and day
 rollups are derived from those rows and rebuilt idempotently.
 
+Trip distance prefers the odometer; a confirmed unchanged odometer does not fall
+back to speed, and a speed-only trip is bounded to short intervals actually
+observed moving, so sparse samples and stops do not invent distance. A long
+network outage stays one trip when the odometer advanced plausibly across it.
+A live charge's power integral only spans intervals observed charging, records
+the fraction of the session it covered, and marks the row estimated when that
+coverage is incomplete (issues #74 and #80).
+
 ## Parked drain
 
 The **Parked** tab shows what the car lost while it stood still, and what was
@@ -66,6 +74,10 @@ Two limitations are stated in the panel:
   are recorded from when you install this version; earlier sessions show drain
   only.
 
+The daily reset follows Home Assistant's configured timezone (including the
+hour of a DST-change day), and a SoC drop spanning midnight is re-baselined
+rather than credited to either day without evidence (issue #86).
+
 ## Backfill from a Data Act export
 
 The export is a ZIP requested at <https://www.xpeng.com/data-act/>. Request it
@@ -74,7 +86,9 @@ integration runs on is a shared user, and XPENG delivers the archive to the
 owner. The importer needs no XPENG login at all.
 
 Put the ZIP in the watched folder (`/share/xpeng-data` by default) or upload it
-on the **Backfill** tab. The importer:
+on the **Backfill** tab. Uploads are staged privately under `.uploads`, published
+under a collision-safe unique name and queued once complete (issue #81). The
+importer:
 
 * takes the newest export first and skips a file whose 31-day window already has
   25 or more archived days, so a Drive folder of daily rolling exports does not
@@ -112,7 +126,10 @@ is the same one the EVConduit Home Assistant integration uses. Every six hours i
 
 The key needs no write scope and is stored in the config entry; **Remove key**
 clears it. `Pull now` runs the same cycle immediately. A listing is one request
-per page and the signed download does not spend the API-key rate limit.
+per page and the signed download does not spend the API-key rate limit. A file
+whose download or import failed holds the watermark so the next pull retries it;
+a partial page traversal writes no new boundary and reports the pull as
+incomplete (issue #75).
 
 ## GPS tracks
 
@@ -121,7 +138,8 @@ A Data Act export contains **no coordinates**. If GPSLogger writes its database
 tracker's fixes to backfilled trips: fixes worse than 150 m are dropped, the
 track is kept at one point a minute, and a trip needs at least two fixes. Only
 export trips without a track are touched; a live trip keeps the car's own GPS.
-Trip detail draws the result on an OpenStreetMap map.
+Trip detail draws the result on an OpenStreetMap map; a single recorded position
+is shown as a marker and is not presented as a complete route (issue #82).
 
 ## The delta: what the GDPR export has that local history does not
 
@@ -167,7 +185,12 @@ In one line: **GDPR export ⊇ local vehicle history**, and **GDPR export ∩ GP
 | Retained | samples and archive pruned after 730 days (configurable 30–3650); trips, charges and day rollups are never pruned |
 
 The database is `/config/xpeng-cardata/<VIN>.db`, inside the Home Assistant
-config directory, so it is included in a normal backup.
+config directory, so it is included in a normal backup. Schema migrations are
+transactional and only advance the version after the resulting columns are
+verified; a newer schema is refused without changing its metadata. Status and
+analytics read through a read-only connection, so a writer lock or a missing
+file is reported as unavailable rather than as an empty history (issues #84 and
+#85).
 
 ## Limits
 
