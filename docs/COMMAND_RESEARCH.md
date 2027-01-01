@@ -111,7 +111,7 @@ All simple rows use message type 2. Values describe the app handler and do not e
 | turnOffSentinel | compound |  |  |
 | turnOnSentinel | compound |  |  |
 | unlock | 9 | 0 | default/omitted (unresolved) |
-| unlockAndStart | 9 | 6 | default/omitted (unresolved) |
+| unlockAndStart | 9 | 6 | `token` (hex, sibling of cmd_type) |
 | unlockFuelCap | 36 | 1 | 0 |
 | updateAcSchedule | compound |  |  |
 | updateBatterySchedule | compound |  |  |
@@ -119,13 +119,23 @@ All simple rows use message type 2. Values describe the app handler and do not e
 | updateIntelligentChargeSchedule | compound |  |  |
 | wakeUpXPU | compound |  |  |
 
-`unlockAndStart` — the app's Digital Key **Power on** / *Allumage* button — is service 9
-`cmd_type` 6, but **not with an empty value**. The earlier app analysis recorded a
-`{hex_token}` `cmd_value` made by the phone's TEE-signed BLE key
-(`BleDataProcessCompat.createRemoteStartData`). A bare `{"cmd_type": 6}` sent on
-2027-01-01 changed nothing on the car. This integration holds no digital-key token to
-mint, so the action stays unexposed (issue #66). `REMOTE_START_4G` is in the vehicle's
-entitlement list, so a server-side path may exist, but no frame for it has been captured.
+`unlockAndStart` — the app's Digital Key **Power on** / *Allumage* button — is service 9,
+`cmd_type` 6, and the phone's cloud MQTT frame was captured on 2027-01-01
+(`Xmart/Send/User/<uid>`, `msg_type` 2):
+
+```json
+{"target_id": "<vin>", "msg_type": 2, "service_type": 9, "protocol_ver": "2.0",
+ "msg_content": {"cmd_type": 6, "token": "<hex blob>"}, "msg_id": "..."}
+```
+
+The token is a ~145-byte hex blob embedding an ECDSA signature, made by the phone's
+TEE/BLE digital key (`BleDataProcessCompat.createRemoteStartData`) — not a `cmd_value`.
+With it the car replied `code 200` "Succeeded", `driver_door_lock_st` became `0` (unlocked)
+and `remote_start_status` became `1` (ON_IN_2MIN). Without it, `{"cmd_type": 6}` alone is
+ignored (tested the same day). The integration holds only the account/MQTT credentials and
+cannot mint that token, so the action stays unexposed (issue #66). `REMOTE_START_4G` is in
+the vehicle's entitlement list, but the app's remote command still travels with the same
+phone-signed token; no token-free server path is known.
 
 ## Capability and visibility rules
 
