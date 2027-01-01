@@ -55,6 +55,7 @@ async def async_setup_entry(
         XPengTrunkPowerSwitch(coordinator, mqtt_client),
         XPengDefrostSwitch(coordinator, mqtt_client),
         XPengParkingLightsSwitch(coordinator, mqtt_client),
+        XPengPComfortSwitch(coordinator, mqtt_client),
     ]
     entities.extend(XPengClimateModeSwitch(coordinator, mqtt_client, mode)
                     for mode in CLIMATE_MODES)
@@ -311,6 +312,55 @@ class XPengParkingLightsSwitch(XPengEntity, SwitchEntity):
         self._optimistic_state = False
         self._optimistic_until = time.monotonic() + 30
         self.async_write_ha_state()
+
+
+class XPengPComfortSwitch(XPengEntity, SwitchEntity):
+    """P-Comfort: leave the car powered on so climate stays on while parked.
+
+    Captured from the official app (2027-01-01): service 9, cmd_type 12 -
+    value 2 enables without locking, value 3 disables. The car refuses with
+    code 20001 until the vehicle is really switched on (ignition/READY);
+    remote power on alone is not enough. State is
+    instant.door.leave_car_keep_power.
+    """
+
+    _policy_group = GROUP_COMFORT
+    _attr_translation_key = "p_comfort_switch"
+    _attr_icon = "mdi:air-conditioner"
+    _attr_assumed_state = False
+
+    def __init__(
+        self, coordinator: XPengDataCoordinator, mqtt_client: XPengMQTTClient
+    ) -> None:
+        super().__init__(coordinator)
+        self._mqtt_client = mqtt_client
+        self._attr_unique_id = f"xpeng_{self._vin}_p_comfort_switch"
+
+    @property
+    def is_on(self) -> bool | None:
+        if not self.coordinator.data:
+            return None
+        content = self.coordinator.data.get("msg_content") or {}
+        instant = content.get("instant") or {}
+        door = instant.get("door") or {}
+        value = door.get("leave_car_keep_power")
+        if value is None:
+            return None
+        return value == 1
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        self._guard()
+        await async_send_confirmed(
+            self.hass, self._mqtt_client, self._vin, 9,
+            {"cmd_type": 12, "cmd_value": 2},
+        )
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        self._guard()
+        await async_send_confirmed(
+            self.hass, self._mqtt_client, self._vin, 9,
+            {"cmd_type": 12, "cmd_value": 3},
+        )
 
 
 class XPengAutoUpgradeSwitch(XPengEntity, SwitchEntity):

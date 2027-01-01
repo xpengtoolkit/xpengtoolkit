@@ -621,6 +621,9 @@
       "parking_lights_switch": {
         "name": "Parkeringslys"
       },
+      "p_comfort_switch": {
+        "name": "P-Comfort"
+      },
       "auto_upgrade_switch": {
         "name": "OTA-autooppgradering"
       },
@@ -811,6 +814,9 @@
     },
     "climate_start_partial": {
       "message": "Temperaturmålet ble oppdatert, men det kunne ikke bekreftes at A/C er slått på: {error}. Sjekk kjøretøyets tilstand før du prøver igjen."
+    },
+    "p_comfort_needs_vehicle_on": {
+      "message": "P-Comfort krever at bilen er slått på (brems og start), ikke bare fjernstart (kode {code})."
     }
   }
 }

@@ -621,6 +621,9 @@
       "parking_lights_switch": {
         "name": "Parkovacie svetlá"
       },
+      "p_comfort_switch": {
+        "name": "P-Comfort"
+      },
       "auto_upgrade_switch": {
         "name": "Automatická aktualizácia OTA"
       },
@@ -811,6 +814,9 @@
     },
     "climate_start_partial": {
       "message": "Cieľová teplota bola aktualizovaná, ale zapnutie klimatizácie sa nepodarilo potvrdiť: {error}. Pred opakovaním skontroluj stav vozidla."
+    },
+    "p_comfort_needs_vehicle_on": {
+      "message": "P-Comfort vyžaduje, aby bolo vozidlo zapnuté (brzda a štart), nielen vzdialené zapnutie (kód {code})."
     }
   }
 }

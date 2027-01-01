@@ -27,6 +27,7 @@ HARDWARE_KEYS = frozenset(
         "REAR_SEAT_WIND",
         "WHEEL_HEAT",
         "WHEEL_HEAT_DM",
+        "isSupportLeaveCarKeepPower",
     }
 )
 LOCAL_KEYS = frozenset(
@@ -99,6 +100,8 @@ class VehicleCapabilities:
         h, l, s = self.hardware.get, self.local.get, self.software_flag
         if feature == "charge_port_control":
             return l("isSupportChargePortControl")
+        if feature == "leave_car_keep_power":
+            return h("isSupportLeaveCarKeepPower")
         if feature == "rear_seat_ventilation":
             return _any(l("isSupportSeatBackWind"), h("REAR_SEAT_WIND"))
         if feature == "steering_wheel_heat":
@@ -191,6 +194,7 @@ FEATURES = (
     "steering_wheel_heat",
     "sentinel",
     "charge_port_control",
+    "leave_car_keep_power",
 )
 
 # Existing entity suffixes remain unchanged. Optional controls and their old
@@ -204,6 +208,7 @@ ENTITY_FEATURES = {
     "sentinel_sensitivity": "sentinel",
     "query_xguard": "sentinel",
     "open_charge_port": "charge_port_control",
+    "p_comfort_switch": "leave_car_keep_power",
     "close_charge_port": "charge_port_control",
 }
 ENTITY_FEATURES.update({"climate_" + key: key for key in CLIMATE_FEATURES})

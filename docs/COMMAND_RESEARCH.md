@@ -138,6 +138,13 @@ account/MQTT credentials and cannot mint it, so the action stays unexposed (issu
 `REMOTE_START_4G` is in the vehicle's entitlement list, but the app's remote command still
 travels with the same phone-signed token; no token-free server path is known.
 
+P-Comfort (`openLeaveCarKeepPower` / `closeLeaveCarKeepPower`) was captured from the app on
+2027-01-01: service 9, `cmd_type` 12, `cmd_value` 2 enables and 3 disables; state is
+`instant.door.leave_car_keep_power`; hardware flag `isSupportLeaveCarKeepPower`. The car
+answers code 20001 ("Use when the vehicle is powered on") until the vehicle is really
+switched on (brake + start) — remote power on alone is not enough. The integration exposes
+it as the P-Comfort switch.
+
 ## Capability and visibility rules
 
 The integration keeps software capabilities, allowlisted `myVehicles.function` hardware booleans, and model flags separate. The read-only model overlay is POST `/ocm/app/config/get` with `biz=app`, `module=onlineVehicle`, vehicle identity and model codes. The cloud overlay wins over explicit 3.12.0 model facts. Missing fields remain unknown.

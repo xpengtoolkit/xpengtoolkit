@@ -29,6 +29,39 @@ from test_consolidated_controls import (
 _IMPORTS.use(__import__("test_consolidated_controls"))
 
 
+class PComfortTests(unittest.IsolatedAsyncioTestCase):
+    def make(self, value=0, code=200):
+        send = Mock(return_value={
+            "service_type": 9, "msg_type": 1, "msg_content": {"code": code},
+        })
+        c = coordinator(state(door={"leave_car_keep_power": value}))
+        return switch.XPengPComfortSwitch(
+            c, SimpleNamespace(send_command_wait=send)
+        ), send
+
+    async def test_commands_and_measured_state(self):
+        e, send = self.make(value=1)
+        self.assertTrue(e.is_on)
+        self.assertFalse(e._attr_assumed_state)
+        await e.async_turn_on()
+        send.assert_called_with(VIN, 9, {"cmd_type": 12, "cmd_value": 2}, 2)
+        await e.async_turn_off()
+        send.assert_called_with(VIN, 9, {"cmd_type": 12, "cmd_value": 3}, 2)
+
+    async def test_the_car_being_only_remotely_powered_on_is_rejected(self):
+        e, send = self.make(value=0, code=20001)
+        with self.assertRaises(Error) as exc:
+            await e.async_turn_on()
+        self.assertEqual(exc.exception.key, "p_comfort_needs_vehicle_on")
+        self.assertFalse(e.is_on)
+
+    async def test_missing_state_reads_unknown(self):
+        e = switch.XPengPComfortSwitch(coordinator(state()), SimpleNamespace(
+            send_command_wait=Mock()
+        ))
+        self.assertIsNone(e.is_on)
+
+
 class Features(IntFlag):
     TARGET_TEMPERATURE = 1
     TURN_ON = 128

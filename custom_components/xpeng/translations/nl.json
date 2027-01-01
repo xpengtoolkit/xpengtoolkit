@@ -621,6 +621,9 @@
       "parking_lights_switch": {
         "name": "Parkeerlicht"
       },
+      "p_comfort_switch": {
+        "name": "P-Comfort"
+      },
       "auto_upgrade_switch": {
         "name": "OTA automatisch bijwerken"
       },
@@ -811,6 +814,9 @@
     },
     "climate_start_partial": {
       "message": "De doeltemperatuur is bijgewerkt, maar de A/C-voeding kon niet worden bevestigd: {error}. Controleer de voertuigstatus voordat je het opnieuw probeert."
+    },
+    "p_comfort_needs_vehicle_on": {
+      "message": "P-Comfort vereist dat de auto is ingeschakeld (rem en start), niet alleen op afstand ingeschakeld (code {code})."
     }
   }
 }

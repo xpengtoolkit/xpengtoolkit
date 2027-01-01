@@ -150,6 +150,7 @@ ENGLISH_ENTITY_NAMES: dict[str, dict[str, str]] = {
         "trunk_power_switch": "Trunk power",
         "defrost_switch": "Front defrost",
         "parking_lights_switch": "Parking lights",
+        "p_comfort_switch": "P-Comfort",
         "auto_upgrade_switch": "OTA auto-upgrade",
         "charging": "Charging",
         "climate_max_heating": "Maximum heating",

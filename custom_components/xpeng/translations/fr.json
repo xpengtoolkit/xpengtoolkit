@@ -621,6 +621,9 @@
       "parking_lights_switch": {
         "name": "Feux de stationnement"
       },
+      "p_comfort_switch": {
+        "name": "P-Comfort"
+      },
       "auto_upgrade_switch": {
         "name": "Mise à jour OTA automatique"
       },
@@ -811,6 +814,9 @@
     },
     "climate_start_partial": {
       "message": "La consigne de température a été mise à jour, mais l'alimentation de la climatisation n'a pas pu être confirmée : {error}. Vérifiez l'état du véhicule avant de réessayer."
+    },
+    "p_comfort_needs_vehicle_on": {
+      "message": "P-Comfort exige que la voiture soit réellement allumée (frein et démarrage), pas seulement une mise sous tension à distance (code {code})."
     }
   }
 }

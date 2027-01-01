@@ -30,6 +30,12 @@ class VehicleCommandRejected(HomeAssistantError):
             and code == 19013
         ):
             key = "pet_mode_rear_seat_reminder"
+        elif (
+            service_type == 9
+            and content.get("cmd_type") == 12
+            and code == 20001
+        ):
+            key = "p_comfort_needs_vehicle_on"
         super().__init__(
             translation_domain=DOMAIN,
             translation_key=key,

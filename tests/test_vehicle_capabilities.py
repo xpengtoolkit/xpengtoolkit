@@ -83,6 +83,15 @@ class Features(unittest.TestCase):
         c.hardware["BIG_CUSTOMER"] = True
         self.assertFalse(c.support("sentinel"))
 
+    def test_p_comfort_is_gated_on_its_hardware_flag(self):
+        c = cap.VehicleCapabilities(None, {"isSupportLeaveCarKeepPower": True})
+        self.assertTrue(c.support("leave_car_keep_power"))
+        c.hardware["isSupportLeaveCarKeepPower"] = False
+        self.assertFalse(c.support("leave_car_keep_power"))
+        self.assertEqual(
+            cap.ENTITY_FEATURES["p_comfort_switch"], "leave_car_keep_power"
+        )
+
     def test_no_error_code_charger_readiness_or_telemetry_is_a_gate(self):
         c = SimpleNamespace(data={"charging_state": 0}, command_code=10401)
         features = cap.from_coordinator(c)
