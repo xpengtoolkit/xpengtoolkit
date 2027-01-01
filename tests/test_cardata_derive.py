@@ -743,6 +743,53 @@ class ChargeTest(unittest.TestCase):
         self.assertEqual(charges[0]["power_kwh"], 8.0)
 
 
+class ChargeCurveSpikeTest(unittest.TestCase):
+    """Issue #87: a burst of 1 % SoC steps is not a 2,880 kW charge."""
+
+    def test_a_one_second_soc_burst_is_smoothed_and_capped(self):
+        rows = [
+            charging(0, soc=20, power=400.0),
+            charging(30, soc=21, power=400.0),
+            charging(60, soc=22, power=400.0),
+            charging(61, soc=23, power=None),
+            charging(62, soc=24, power=None),
+            charging(120, soc=25, power=400.0),
+        ]
+        charges, curves = derive.segment_charges(rows, capacity_kwh=80.0)
+        curve = curves[charges[0]["id"]]
+        values = [p["power_kw"] for p in curve if p["power_kw"] is not None]
+        self.assertTrue(values)
+        self.assertLessEqual(max(values), 400.0)
+        # The two burst rows are not 1,440/2,880 kW; they are the 60 s rate.
+        by_ts = {p["ts"] - rows[0]["ts"]: p["power_kw"] for p in curve}
+        for ts in (61, 62):
+            self.assertIsNotNone(by_ts[ts])
+            self.assertLess(by_ts[ts], 400.0)
+            self.assertGreater(by_ts[ts], 100.0)
+
+    def test_a_rest_only_charge_uses_a_window_not_a_single_second_step(self):
+        rows = [
+            charging(0, soc=30, power=None),
+            charging(5, soc=31, power=None),
+            charging(6, soc=32, power=None),
+            charging(60, soc=33, power=None),
+            charging(120, soc=34, power=None),
+            charging(180, soc=35, power=None),
+        ]
+        charges, curves = derive.segment_charges(rows, capacity_kwh=80.0)
+        curve = curves[charges[0]["id"]]
+        values = [p["power_kw"] for p in curve if p["power_kw"] is not None]
+        self.assertTrue(values)
+        # No measured peak exists here, but the 60 s window still prevents the
+        # queued 1 % steps from becoming thousands of kW.
+        self.assertLess(max(values), 300.0)
+        # A point less than the window after the first observation has no
+        # longer-window evidence and is not invented.
+        by_ts = {p["ts"] - rows[0]["ts"]: p["power_kw"] for p in curve}
+        self.assertIsNone(by_ts[5])
+        self.assertIsNone(by_ts[6])
+
+
 class CrossActivityTest(unittest.TestCase):
     """A charge must not absorb the drive after it, and a trip must not absorb the charge."""
 

@@ -40,7 +40,10 @@ observed moving, so sparse samples and stops do not invent distance. A long
 network outage stays one trip when the odometer advanced plausibly across it.
 A live charge's power integral only spans intervals observed charging, records
 the fraction of the session it covered, and marks the row estimated when that
-coverage is incomplete (issues #74 and #80).
+coverage is incomplete (issues #74 and #80). Unmeasured power-curve points use
+the SoC change over a trailing 60 s window and are capped at the session's
+measured peak, so a queued pair of 1 % SoC steps cannot read as thousands of kW
+(issue #87).
 
 ## Parked drain
 

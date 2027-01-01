@@ -64,6 +64,12 @@ MIN_TRIP_KM = 0.3
 #: Two charging runs closer than this are one session.
 CHARGE_GAP_SECONDS = 900
 
+#: Trailing window used to turn a quantized SoC step into power for an
+#: unmeasured charge point (issue #87). A single 1 % step arriving 1-2 s after
+#: the previous one is a queued report, not a 2,880 kW charge; averaging the
+#: SoC change over 60 s gives the rate the battery actually gained.
+CHARGE_CURVE_WINDOW_SECONDS = 60
+
 #: A speed-only trip is integrated only across gaps this short (issue #80).
 #: While driving the recorder stores a row every 30 s; a 10-minute hole in the
 #: telemetry is not evidence that the car held its last speed across it.
@@ -1437,25 +1443,47 @@ def segment_charges(
         else:
             kwh_per_point = None
         curve: list[dict[str, Any]] = []
+        measured_peak = (
+            peak if peak is not None and peak > CHARGING_POWER_FLOOR_KW else None
+        )
+        anchor: Mapping[str, Any] | None = None
+        anchor_index = 0
         for index, row in enumerate(rows):
+            ts = int(row["ts"])
+            # Move the trailing-window anchor to the most recent observation at
+            # least one window before this row. This is the same as searching
+            # rows[:index] backwards, but linear over the session.
+            while (
+                anchor_index < index
+                and ts - int(rows[anchor_index]["ts"])
+                >= CHARGE_CURVE_WINDOW_SECONDS
+            ):
+                anchor = rows[anchor_index]
+                anchor_index += 1
             power = _number(row.get("power_kw"))
-            if power is None or power <= CHARGING_POWER_FLOOR_KW:
-                if row.get("charging") and power is not None:
-                    implied = power
-                elif index > 0 and kwh_per_point is not None:
-                    previous = rows[index - 1]
-                    before, after = _number(previous.get("soc")), _number(row.get("soc"))
-                    dt = int(row["ts"]) - int(previous["ts"])
-                    if before is not None and after is not None and after > before and 0 < dt <= 3600:
-                        implied = round(
-                            (after - before) * kwh_per_point / (dt / 3600.0), 1
-                        )
-                    else:
-                        implied = power
-                else:
-                    implied = power
-            else:
+            implied: float | None = None
+            measured = power is not None and (
+                power > CHARGING_POWER_FLOOR_KW or bool(row.get("charging"))
+            )
+            if measured:
                 implied = power
+            elif kwh_per_point is not None and anchor is not None:
+                after = _number(row.get("soc"))
+                if after is not None:
+                    before = _number(anchor.get("soc"))
+                    dt = ts - int(anchor["ts"])
+                    if (
+                        before is not None
+                        and after > before
+                        and dt >= CHARGE_CURVE_WINDOW_SECONDS
+                    ):
+                        implied = round(
+                            (after - before) * kwh_per_point
+                            / (dt / 3600.0),
+                            1,
+                        )
+                        if measured_peak is not None:
+                            implied = min(implied, measured_peak)
             curve.append({
                 "ts": row.get("ts"),
                 "power_kw": implied,

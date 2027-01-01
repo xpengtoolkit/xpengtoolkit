@@ -125,6 +125,10 @@ The panel states this in the UI where it matters:
   only a flagged last resort when neither the SoC nor power can give a value,
   and its block is matched to a session only when `addedRange` and its own
   `chargeTime` agree closely.
+* **The live charge curve never turns a queued SoC step into an impossible
+  charger.** Points with no reported power use the state-of-charge change over a
+  trailing 60 s window, and are capped at the session's measured peak power; a
+  1 s pair of 1 % steps can no longer read as 1,440-2,880 kW (issue #87).
 * **Pack health is not shown as a percentage.** State of health needs a capacity
   measurement the car does not report here. The Battery tab shows charge habits,
   AC/DC mix and range instead of an invented number.
