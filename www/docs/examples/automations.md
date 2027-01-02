@@ -160,6 +160,48 @@ your automations. A rare `msg_type=3` push has no `category` (it is not a Messag
 Centre item), so drop the category condition if you want those too. See
 [Notifications](../guide/notifications).
 
+## Use a combo as a trigger
+
+A combo that includes **Send notification** produces a Message Centre record,
+which arrives on the 5-minute poll and whose title starts with `XCOMBO-`. For an
+"arriving home" style automation that is too slow, and the body is localized. The
+reliable workaround is to let the combo change a normal state entity to a value
+nothing else uses, and trigger on that.
+
+A worked example. In the XPENG app, make a local combo ("Arriving home") with one
+action: **Charge limit** → **87 %** (`chargingLimitSetting`, local scenes only).
+87 is deliberate — it is not a value you would otherwise leave the charge limit
+on, so nothing else can be mistaken for the combo. Then:
+
+```yaml
+- alias: Arriving home from the XPENG combo
+  triggers:
+    - trigger: state
+      entity_id: number.xpeng_<vehicle>_charge_limit
+      to: "87"
+  actions:
+    - action: notify.persistent_notification
+      data:
+        message: "XPENG combo 'Arriving home' ran"
+    # ... open the gate, lights, charger schedule
+    - action: xpeng.set_charge_limit
+      data:
+        limit: 80
+```
+
+The combo's charge-limit change is reported like any other state change and
+lands on `number.xpeng_<vehicle>_charge_limit` — no Message Centre poll involved.
+Two things to remember:
+
+- **Re-arm it.** The state trigger fires on the transition to `87`. If the limit
+  is already 87 the next run changes nothing and no event fires, so the last
+  action above sets it back to your normal target (80 in the example) once the
+  automation has run.
+- The combo must be in the signed-in account's library — see
+  [X-Combo notifications](../guide/notifications#x-combo-notifications) for the
+  account scoping. `xpeng.set_charge_limit` belongs to the **Charging** permission
+  group, which the default Safe Plus preset has on.
+
 ## Announce on the car screen
 
 There is no text channel to the car, but `xpeng.send_navigation` is close

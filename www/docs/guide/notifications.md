@@ -71,6 +71,38 @@ In practice **Vehicle Notification** is the busy one, and the rest are usually
 empty — but an empty category and an unqueried category look identical over the
 API (both return `[]`), so all six are queried rather than assumed.
 
+## X-Combo notifications
+
+A X-Combo writes a Message Centre record only if the combo includes the
+**Send notification** action (`sendMobileNotifications`, available in both local
+and remote scenes). A combo without it produces no record — the car reports only
+sentry, frunk and comfort messages on its own.
+
+Both the X-Combo scene library and its Message Centre records are **per account**,
+not per vehicle. The integration signs in as one account (normally the dedicated
+one) and reads both with that account's credentials, so:
+
+- combos created on the signed-in account show up in
+  `sensor.xpeng_<vehicle>_x_combos`, and their notification records are polled;
+- combos created on your primary account stay in the primary account's library.
+  On a dedicated-account install `x_combos` reads `0 active`, and a record from a
+  primary-account combo is not expected on the dedicated entry either — sharing
+  the **vehicle** does not carry the owner's combos with it;
+- a combo shared to another account is a separate copy with its own scene id. Use
+  the app's scene share (the 8-digit code / QR, not the vehicle share) and import
+  it into the dedicated account. Signing the app into the dedicated account
+  evicts the integration's session until the renewal mints a new one.
+
+Whether XPENG also delivers a primary-account combo's record to a shared vehicle
+account is not measured.
+
+The record's `title` starts with `XCOMBO-` and does not change with the UI
+language; the body carries the combo name in the account's language. Match on the
+title prefix (or the exact title), never on the message text. As with every other
+notification, a new record appears on the next poll (up to 5 minutes). For a
+low-latency trigger that does not depend on the Message Centre at all, see
+[Use a combo as a trigger](../examples/automations#use-a-combo-as-a-trigger).
+
 ## What the sensor carries
 
 The state is the message text of the most recent notification (or `code <n>`, or

@@ -266,7 +266,7 @@ is exposed as sensors plus one switch.
 | Entity | Type | Unit | Notes |
 | --- | --- | --- | --- |
 | `sensor.xpeng_<vehicle>_next_maintenance` | sensor | – | State is `<n> days`. Attributes `next_date`, `days_remaining`, `km_remaining`, `range_distance`, `range_days`, `booking_url` |
-| `sensor.xpeng_<vehicle>_x_combos` | sensor | – | State is `<n> active` from the X-Combo scenes. Attributes list every scene with `id`, `name`, `status` (`RUNNABLE` = active), `type`, `description`, `icon`, plus flat `scene_<i>` / `scene_<i>_id` / `scene_<i>_active` helpers for service calls |
+| `sensor.xpeng_<vehicle>_x_combos` | sensor | – | State is `<n> active` from the X-Combo scenes. The list is the **signed-in account's own** scene library (`/personal-tailor/v3/scene/mine`), not the vehicle's: with one config entry on a dedicated account, combos built on your primary account do not appear and the sensor stays at `0 active` until they are copied to the dedicated account with the app's scene share (see [X-Combo notifications](../guide/notifications#x-combo-notifications)). Attributes list every scene with `id`, `name`, `status` (`RUNNABLE` = active), `type`, `description`, `icon`, plus flat `scene_<i>` / `scene_<i>_id` / `scene_<i>_active` helpers for service calls |
 | `sensor.xpeng_<vehicle>_vehicle_extension` | sensor (diagnostic) | – | Vehicle alert/notification messages from the REST API; state is `<n> messages` or `No messages` |
 | `sensor.xpeng_<vehicle>_remote_capabilities` | sensor (diagnostic) | – | State is `<n> capabilities`; the full capability list is an attribute. This is the entity that tells you what a particular car actually supports |
 
